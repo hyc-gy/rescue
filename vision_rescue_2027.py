@@ -31,7 +31,7 @@ valid只表示本帧存在检测目标，不表示转运合法或已经送达。
 建议阶段：首次用mode=1；首次普通物资送达确认后用mode=7搜寻下一目标；
 选定物资后可用mode=8补充物资，选定伤员后用mode=3单独转运。
 物资按类别加权后的检测框面积选目标；模式9不选导航目标，独立回传三类数量合计。
-模式5/6通过原24字节回传己方当前整区或分界线参照，type=5蓝整区/6蓝线/7红整区/8红线。
+模式5通过原24字节回传己方当前整区或分界线参照，type=5蓝整区/6蓝线/7红整区/8红线。
 保持、搜索及剩余时间仍为本地导航状态，未加入原24字节；主控执行需另行配套。
 mode=7不允许物资与伤员混运；mode=8不自动限制载荷为三个。
 
@@ -52,12 +52,12 @@ import struct   # 协议帧的二进制打包/解包，统一使用网络字节�
 # 1) 可调参数
 # ============================================================================
 
-MODEL_PATH = "/root/models/rescue_2027/model_333351.mud"
+MODEL_PATH = "/root/models/rescue_2027/model_333615.mud"
 # 必须与模型内置标签顺序严格一致。语义由训练数据决定，颜色仅为初赛提示。
 # class_id 是模型标签下标；协议 type 使用下方 TYPE_BY_LABEL 的固定映射。
 LABELS = (
-    "Red_Zone", "Red_Zone_Split", "Blue_Zone_Split", "CORE_MATERIAL",
-    "PATIENT", "NORMAL_MATERIAL", "HAZARD", "Blue_Zone",
+    "Blue_Zone", "Red_Zone", "Red_Zone_Split", "Blue_Zone_Split",
+    "CORE_MATERIAL", "PATIENT", "NORMAL_MATERIAL", "HAZARD",
 )
 CONF_THRESHOLD = 0.50   # 检测、计数和预览共用门槛，包含等于 0.50 的框
 IOU_THRESHOLD = 0.45    # NMS 的 IoU 阈值：越大保留的重复框越多，越小删得越狠
@@ -106,15 +106,13 @@ class TargetType:
 class Mode:
     """命令帧中的 mode 字段，决定“当前要找什么”。"""
 
-    OBSERVE = 0
+    OBSERVE = 0  # 调试观察三类可搬运物；保留现有选物输出。
     NORMAL_MATERIAL = 1
     CORE_MATERIAL = 2
     PATIENT = 3
-    # 4 号模式已保留但不再接受，因此 VALID_MODES 里没有 4
-    MATERIAL_ZONE = 5
-    PATIENT_ZONE = 6
-    RESCUE_TARGETS = 7  # 普通物资、核心物资、伤员，排除危险物和安全区。
-    MIXED_MATERIALS = 8  # 普通物资与核心物资可混合转运。
+    # 4、6、8停用；原回物资区/伤员区合并为5。剩余模式不重新编号。
+    SAFE_ZONE = 5  # 寻找己方安全区，送往哪半区由主控决定。
+    RESCUE_TARGETS = 7  # 首件送达后的三类可搬运物选取，危险物不选。
     CONFIRM_CARGO = 9  # 只统计CONFIRM_ROI内类别，不输出导航目标。
 
 
@@ -151,13 +149,13 @@ TEAM_ZONE_LABELS = {
     1: ("Blue_Zone", "Blue_Zone_Split"),
     2: ("Red_Zone", "Red_Zone_Split"),
 }
-# 只接受协议文档里定义的模式号；4 号保留，不在此列表中。
-VALID_MODES = (0, 1, 2, 3, 5, 6, 7, 8, 9)
+# 当前仅使用以下7种模式；4、6、8不接受，不与type编号混用。
+VALID_MODES = (0, 1, 2, 3, 5, 7, 9)
 # 固定调试配置：平时直接修改下面两个数字，保存后通过 MaixVision 在相机运行。
 # 配置不变时可以一直沿用，无需每次启动重新填写；暂时不用触屏选队。
 # 模式：0=观察全部可搬运物，1=普通物资，2=核心物资，3=伤员，
-#       5=回己方物资区，6=回己方伤员区，7=三类救援目标，8=普通+核心，9=运输确认。
-# 4不可用；例如只调蓝方回物资区，填写 INITIAL_MODE=5、INITIAL_TEAM=1。
+#       5=寻找己方安全区，7=寻找三类可搬运物，9=运输确认。
+# 4、6、8不可用；例如只调蓝方找区，填写 INITIAL_MODE=5、INITIAL_TEAM=1。
 # 注意：这两项是启动初值；收到 STM32 的有效模式/队伍命令后，仍会采用命令值。
 # 本轮先调蓝方、1号位；出发位对应的起步动作由主控执行，不占用Mode模式号。
 INITIAL_MODE = 9  # 默认启动为夹内物品数量确认；收到有效STM32命令后按主控模式运行。
@@ -228,24 +226,18 @@ class CommandParser:
 def allowed_types(mode, team):
     """返回物品筛选允许的类型；回基地参照由ZoneFollower单独选择。
 
-    危险物不作为物品目标，模式5/6不经过物块区域过滤和面积权重排序。
+    危险物不作为物品目标，模式5不经过物块区域过滤和面积权重排序。
     """
     # 确认模式只统计夹持区域，不输出导航目标
     if mode == Mode.CONFIRM_CARGO:
         return set()
-    # 观察模式：所有目标都看，但排除危险物
-    if mode == Mode.OBSERVE:
+    # 调试观察0与正式选物7共用三类候选；首件阶段由主控使用模式1。
+    if mode in (Mode.OBSERVE, Mode.RESCUE_TARGETS):
         return {TargetType.NORMAL_MATERIAL, TargetType.CORE_MATERIAL, TargetType.PATIENT}
     # 单一类别模式：type 号与 mode 号恰好一致，直接复用
     if mode in (Mode.NORMAL_MATERIAL, Mode.CORE_MATERIAL, Mode.PATIENT):
         return {mode}
-    # 救援目标：三类可搬运物资，不含安全区和危险物
-    if mode == Mode.RESCUE_TARGETS:
-        return {TargetType.NORMAL_MATERIAL, TargetType.CORE_MATERIAL, TargetType.PATIENT}
-    # 混合物资：只允许普通物资 + 核心物资
-    if mode == Mode.MIXED_MATERIALS:
-        return {TargetType.NORMAL_MATERIAL, TargetType.CORE_MATERIAL}
-    # 模式5/6由主循环使用ZoneFollower的己方参照，不在这里筛选区域。
+    # 模式5由主循环使用ZoneFollower的己方参照，不在这里筛选区域。
     return set()
 
 
@@ -289,7 +281,7 @@ def center_in_box(obj, box):
 
 
 class ZoneFollower:
-    """己方整体安全区/分界线选择；模式5/6通过原24字节回传当前参照。
+    """己方整体安全区/分界线选择；模式5通过原24字节回传当前参照。
 
     每张新推理画面只调用一次 update。重新进入找区模式或更换队伍需 reset。
     跟线时任一帧漏检立即清零，退回本帧整区或搜索；重新连续确认10帧才跟线。
@@ -332,12 +324,12 @@ class ZoneFollower:
 def navigation_observation(follower, target, mode, team, now_ms):
     """导航业务结果，供界面及后续报文适配使用；不是新的串口帧定义。
 
-    purpose 保留物资/伤员的运输目的。FOLLOW_ZONE/FOLLOW_SPLIT 携带本帧
+    purpose 仅标记回基地，不区分物资/伤员。FOLLOW_ZONE/FOLLOW_SPLIT 携带本帧
     参照框；分界线漏检立即退回整区或搜索，不输出HOLD_LAST_SPEED，不沿用旧框。
     SEARCH_ZONE 没有可用参照；NOT_RETURNING_TO_BASE 清空找区历史，
     只表示当前不执行找区逻辑，不要求底盘停车。队伍是进入回基地前的配置条件。
     """
-    purpose = {Mode.MATERIAL_ZONE: "MATERIAL", Mode.PATIENT_ZONE: "PATIENT"}.get(mode)
+    purpose = "RETURN_TO_BASE" if mode == Mode.SAFE_ZONE else None
     if purpose is None:
         # 即使单独调用此函数，退出回基地时也不保留上一轮跟线和确认记录。
         follower.reset()
@@ -482,8 +474,7 @@ def result_packet(sequence, mode, team, target, count, cargo_counts):
 MODE_NAMES_CN = {
     Mode.OBSERVE: "观察全部可搬运物", Mode.NORMAL_MATERIAL: "寻找绿色普通物资",
     Mode.CORE_MATERIAL: "寻找黑色核心物资", Mode.PATIENT: "寻找橙色伤员",
-    Mode.MATERIAL_ZONE: "回己方物资区", Mode.PATIENT_ZONE: "回己方伤员区",
-    Mode.RESCUE_TARGETS: "寻找三类救援目标", Mode.MIXED_MATERIALS: "寻找普通和核心物资",
+    Mode.SAFE_ZONE: "寻找己方安全区", Mode.RESCUE_TARGETS: "寻找三类可搬运物",
     Mode.CONFIRM_CARGO: "检查运输范围内的物品数量",
 }
 TEAM_NAMES_CN = {1: "蓝方", 2: "红方"}
@@ -589,9 +580,9 @@ def main(navigation_sender=None):
         # 在绘图前推理，避免文字和检测框污染模型输入。
         objects = detector.detect(frame, conf_th=CONF_THRESHOLD, iou_th=IOU_THRESHOLD)
 
-        # 模式5/6保留物资/伤员的运输目的；type单独表示己方整区或分界线。
-        # 两种模式都先跟整体区，分界线连续确认10帧后切换；保持/搜索不伪造旧框。
-        context = (mode, team) if mode in (Mode.MATERIAL_ZONE, Mode.PATIENT_ZONE) else None
+        # 模式5只负责己方安全区参照，物资/伤员投放方向由主控决定。
+        # 先跟整区，连续确认10帧后跟线；漏检立即回退，无参照不沿用旧框。
+        context = (mode, team) if mode == Mode.SAFE_ZONE else None
         if context != zone_context:
             zone_follower.reset()
             zone_context = context
