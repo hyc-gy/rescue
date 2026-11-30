@@ -20,7 +20,7 @@ typedef enum {
     MAIXCAM_MODE_NORMAL_MATERIAL = 1,    // 寻找绿色普通物资
     MAIXCAM_MODE_CORE_MATERIAL = 2,      // 寻找黑色核心物资
     MAIXCAM_MODE_PATIENT = 3,            // 寻找橙色伤员
-    MAIXCAM_MODE_SAFE_ZONE = 5,          // 寻找己方安全区，跟随整区/分界线
+    MAIXCAM_MODE_ZONE = 5,          // 寻找己方安全区，跟随整区/分界线
     MAIXCAM_MODE_RESCUE_TARGETS = 7,     // 首件送达后寻找普通物资、核心物资、伤员，排除危险物
     MAIXCAM_MODE_CONFIRM_CARGO = 9       // 低头检查范围内物品数量，不输出跟随目标
 } MaixcamMode;
@@ -40,7 +40,7 @@ typedef enum {
 } MaixcamTargetType;
 
 /* 以下为完整导航业务定义；原24字节帧已用type=5—8携带当前参照框。
- * 分界线漏检当帧立即清零并退回整区；无整区则搜索，重新连续确认10帧才跟线。
+ * 模式5本帧有己方分界线即优先跟线，否则跟整区，两者都无则搜索；不累计确认帧。
  * 搜索状态未单独加入原帧；无当前参照时回传type=0、valid=0。 */
 typedef enum {
     MAIXCAM_NAV_NOT_RETURNING_TO_BASE = 0,
@@ -87,7 +87,7 @@ uint8_t Maixcam_PublishNavigation(const MaixcamNavigation *observation);
 #define bolls_mode ((uint8_t)MAIXCAM_MODE_RESCUE_TARGETS)   // 旧找球入口 → 寻找三类可搬运物
 #define confirm_mode ((uint8_t)MAIXCAM_MODE_CONFIRM_CARGO)  // 确认 → 确认夹持物
 #define cross_mode ((uint8_t)MAIXCAM_MODE_OBSERVE)          // 新模型没有交叉线标签，退回观察模式
-#define base_mode ((uint8_t)MAIXCAM_MODE_SAFE_ZONE)         // 寻找己方安全区，按team跟随整区/分界线
+#define base_mode ((uint8_t)MAIXCAM_MODE_ZONE)         // 寻找己方安全区，按team跟随整区/分界线
 
 void Maixcam_init(void);                                    // 初始化：清状态 + 开 DMA 空闲中断接收
 
