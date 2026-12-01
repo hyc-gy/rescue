@@ -509,7 +509,7 @@ void rescue_grab_task(void *pvParameters)
                     motor_set_state(MOTOR_STOP);
                     grab_delay(&last_wake, 330);
                 }
-                break;
+
             }
             if(ready_to_grab && cargo_matches_selected_target() && TIM1->CCR2 == 183 && (my_car.vision_manager.y >= 240||(selected_type == MAIXCAM_MODE_PATIENT && my_car.vision_manager.y >= 225)))
             {
