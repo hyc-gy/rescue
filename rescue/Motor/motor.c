@@ -8,7 +8,8 @@
 #include <stdio.h>
 
 #include "pose_estimator.h"
-
+extern float yaw_total;
+extern uint8_t yaw_full_circle;
 float MAX_SPEED_rate = 0.8f;//0.8
 int32_t MOTOR_PWM_MAX = 900;
 float x_speed=0;
@@ -95,7 +96,7 @@ void pid_init(void){
     Vision_x_pid_param.differential_filterK =0.5f;
 
     // 前后（纵向偏差）
-    Vision_y_pid_param.kp=0.12f;//近端p：0.05;//远端p：0.18;//0.35
+    Vision_y_pid_param.kp=0.12f;//近端p：0.05;//远端p：0.12;//0.35
     Vision_y_pid_param.ki=0;
     Vision_y_pid_param.kd=0.55f;//0.55
     Vision_y_pid_param.outputMax = 28;//25
@@ -329,7 +330,7 @@ void motor_task(void *pvParameters){
         if(++cnt==10)
         {
             //HC05_Printf("%d,%d\n",(int16_t)(motor_L0.measure),(int16_t)(motor_R0.measure));
-            HC05_Printf("%d\n",(int)my_car.vision_manager.updated_ms);
+            HC05_Printf("%d,%d\n",(int)(yaw_total*100),yaw_full_circle);
             //HC05_Printf("%d,%d,%d\n",(int)(my_car.angle_manager.yaw * 100),(int)(100*my_car.pose_manager.x),my_car.pose_manager.finished/*(int)(100*my_car.pose_manager.y)*/);
             cnt =0;
         }
@@ -347,10 +348,18 @@ void motor_task(void *pvParameters){
                 //motor_set_pwm(4,0);
                 break;
             case MOTOR_SEARCH_TARGET:   
-                motor_set_pwm(1,-140);
-                motor_set_pwm(2,140);
+            if(initial_pose == 2)
+            {
+                motor_set_pwm(1,-130);
+                motor_set_pwm(2,130);
                 //motor_set_pwm(3,150);
                 //motor_set_pwm(4,-150);
+            }
+            else if(initial_pose == 1)
+            {
+                motor_set_pwm(1,130);
+                motor_set_pwm(2,-130);
+            }
                 break;
             case MOTOR_TRACK_TARGET:
                 Vision_x_pid_obj.measure = my_car.vision_manager.x;
@@ -436,25 +445,26 @@ void motor_task(void *pvParameters){
                     }
                 }
                 else{
-                if (gyroT_pid.bias>45 || gyroT_pid.bias<-45)
-                {
-                    distance_pid_obj.bias = 0;
-                }
-                if (distance_pid_obj.bias>=0 && distance_pid_obj.bias<=0.005)
-                {
-                    gyroT_pid.bias = 0;
-                    distance_pid_obj.bias = 0;
-                    yaw_pid_obj.bias = wrap(my_car.angle_manager.target_yaw - my_car.angle_manager.yaw);
-                    turn_speed = error_PID(&yaw_pid_obj, &yaw_pid_param);
-                }
-                else{
-                    turn_speed = error_PID(&gyroT_pid, &gyroT_pid_param);
-                }
-                forward_speed = error_PID(&distance_pid_obj, &distance_pid_param);
-                if(distance_pid_obj.bias <= 0.025 && yaw_pid_obj.bias <= 4 && yaw_pid_obj.bias >= -4)
-                {
-                    my_car.pose_manager.finished = 1;
-                }
+                    if (distance_pid_obj.bias>=0 && distance_pid_obj.bias<=0.005)
+                    {
+                        gyroT_pid.bias = 0;
+                        distance_pid_obj.bias = 0;
+                        yaw_pid_obj.bias = wrap(my_car.angle_manager.target_yaw - my_car.angle_manager.yaw);
+                        turn_speed = error_PID(&yaw_pid_obj, &yaw_pid_param);
+                    }
+                    else{
+                        turn_speed = error_PID(&gyroT_pid, &gyroT_pid_param);
+                    }
+                    forward_speed = error_PID(&distance_pid_obj, &distance_pid_param);
+                    if (gyroT_pid.bias>45 || gyroT_pid.bias<-45)
+                    {
+                        forward_speed = 0;
+                        distance_pid_obj.integral = 0;
+                    }
+                    if(distance_pid_obj.bias <= 0.025 && yaw_pid_obj.bias <= 4 && yaw_pid_obj.bias >= -4)
+                    {
+                        my_car.pose_manager.finished = 1;
+                    }
             }
 
                 motor_L0.target = forward_speed-turn_speed/2;

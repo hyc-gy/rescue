@@ -13,11 +13,12 @@
 #define GRAB_TASK_PERIOD_MS             10U     // 任务周期（毫秒）
 #define GRAB_VISION_TIMEOUT_MS          150U    // 视觉数据超过此时间未更新就视为失效
 #define GRAB_IMAGE_CENTER_X             128U    // 期望目标位于画面横向中心的像素坐标
+#define GRAB_IMAGE_CENTER_Y             128U    // 期望目标位于画面纵向中心的像素坐标
 #define GRAB_APPROACH_Y                 300U    // 接近目标时期望的纵向坐标（值越大表示越近）
 #define GRAB_TARGET_NEAR_Y              178U    // 目标 y 超过此值，认为已经贴得足够近
 #define GRAB_ZONE_APPROACH_Y            251U    // 接近投放区时期望的纵向坐标
 #define GRAB_ZONE_NEAR_Y                160U    // 投放区 y 超过此值，认为已经到达投放位置
-#define GRAB_LOST_TARGET_TICKS          30U     // 目标连续丢失多少个周期后放弃（30×10ms=300ms）
+#define GRAB_LOST_TARGET_TICKS          15U     // 目标连续丢失多少个周期后放弃（15×10ms=150ms）
 #define GRAB_ZONE_SEARCH_TIMEOUT_MS     15000U  // 长时间找不到投放区时的超时时间
 #define GRAB_PUSH_DURATION_MS           700U    // 前推投放动作的持续时间
 #define GRAB_VERIFY_FRAMES              15U      // 需要连续确认的视觉帧数
