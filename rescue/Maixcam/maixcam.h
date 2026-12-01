@@ -11,18 +11,21 @@
 #define MAIXCAM_RESULT_FRAME_SIZE 24U    // 视觉模块回传的结果帧长度（字节）
 #define MAIXCAM_COMMAND_FRAME_SIZE 7U    // 主控下发的命令帧长度（字节）
 
-/* 视觉工作模式：主控通过命令帧告诉 Maixcam 当前该识别什么 */
+/* 视觉工作模式mode：主控下发的任务，不是相机回传的目标类型type。
+ * 仅使用0、1、2、3、5、7、9；4、6、8停用，其他编号不变。
+ * mode=5按team选择己方整区/分界线，送物资还是伤员、推往哪半区由主控决定。
+ * 蓝整区5、蓝分界线6、红整区7、红分界线8是下方MaixcamTargetType的值。 */
 typedef enum {
-    MAIXCAM_MODE_OBSERVE = 0,            // 观察模式（不针对特定目标）
-    MAIXCAM_MODE_NORMAL_MATERIAL = 1,    // 普通物资
-    MAIXCAM_MODE_CORE_MATERIAL = 2,      // 核心物资
-    MAIXCAM_MODE_PATIENT = 3,            // 伤员
-    MAIXCAM_MODE_ZONE = 5,      // 安全区
-    MAIXCAM_MODE_RESCUE_TARGETS = 7,     // 救援目标
-    MAIXCAM_MODE_CONFIRM_CARGO = 9       // 确认夹持物
+    MAIXCAM_MODE_OBSERVE = 0,            // 观察普通物资、核心物资、伤员，排除危险物与区域
+    MAIXCAM_MODE_NORMAL_MATERIAL = 1,    // 寻找绿色普通物资
+    MAIXCAM_MODE_CORE_MATERIAL = 2,      // 寻找黑色核心物资
+    MAIXCAM_MODE_PATIENT = 3,            // 寻找橙色伤员
+    MAIXCAM_MODE_ZONE = 5,          // 寻找己方安全区，跟随整区/分界线
+    MAIXCAM_MODE_RESCUE_TARGETS = 7,     // 首件送达后寻找普通物资、核心物资、伤员，排除危险物
+    MAIXCAM_MODE_CONFIRM_CARGO = 9       // 低头检查范围内物品数量，不输出跟随目标
 } MaixcamMode;
 
-/* 目标类型：视觉模块回传的"当前锁定到的目标是什么" */
+/* 目标类型type：相机回传的当前参照/目标类别，与上方mode分别解释。 */
 typedef enum {
     MAIXCAM_TARGET_NONE = 0,                  // 无目标
     MAIXCAM_TARGET_NORMAL_MATERIAL = 1,       // 普通物资
@@ -37,12 +40,13 @@ typedef enum {
 } MaixcamTargetType;
 
 /* 以下为完整导航业务定义；原24字节帧已用type=5—8携带当前参照框。
- * 保持/搜索及剩余时间没有加入原帧，仍需双方另行对接状态发送与执行。 */
+ * 模式5本帧有己方分界线即优先跟线，否则跟整区，两者都无则搜索；不累计确认帧。
+ * 搜索状态未单独加入原帧；无当前参照时回传type=0、valid=0。 */
 typedef enum {
     MAIXCAM_NAV_NOT_RETURNING_TO_BASE = 0,
     MAIXCAM_NAV_FOLLOW_ZONE,
     MAIXCAM_NAV_FOLLOW_SPLIT,
-    MAIXCAM_NAV_HOLD_LAST_SPEED,
+    MAIXCAM_NAV_HOLD_LAST_SPEED, /* 旧接口值保留；最新策略不输出此状态。 */
     MAIXCAM_NAV_SEARCH_ZONE
 } MaixcamNavigationAction;
 
@@ -62,10 +66,10 @@ typedef struct {
 } MaixcamObservation;
 
 /* 完整导航观察。无当前框时坐标/分数必须清零，不能用旧框冒充新检测。
- * mode保留物资/伤员的运输目的，reference表示实际跟随的整区/分界线。 */
+ * mode=5统一寻找己方安全区，reference表示实际跟随的整区/分界线。 */
 typedef struct {
     uint8_t sequence, mode, team, action, reference, reference_visible;
-    uint16_t x, y, w, h, hold_remaining_ms;
+    uint16_t x, y, w, h, hold_remaining_ms; /* hold_remaining_ms保留兼容，当前恒为0。 */
     uint8_t confidence, frame_valid;
     uint32_t updated_ms, frame_id;
 } MaixcamNavigation;
@@ -80,10 +84,10 @@ uint8_t Maixcam_PublishNavigation(const MaixcamNavigation *observation);
 
 /* 兼容旧的调用代码：把原来的宏名映射到新的语义模式，
  * 这样 grab_task 等旧代码不用改就能继续编译运行 */
-#define bolls_mode ((uint8_t)MAIXCAM_MODE_RESCUE_TARGETS)   // 找球 → 救援目标
+#define bolls_mode ((uint8_t)MAIXCAM_MODE_RESCUE_TARGETS)   // 旧找球入口 → 寻找三类可搬运物
 #define confirm_mode ((uint8_t)MAIXCAM_MODE_CONFIRM_CARGO)  // 确认 → 确认夹持物
 #define cross_mode ((uint8_t)MAIXCAM_MODE_OBSERVE)          // 新模型没有交叉线标签，退回观察模式
-#define base_mode ((uint8_t)MAIXCAM_MODE_MATERIAL_ZONE)     // 基地 → 物资区
+#define base_mode ((uint8_t)MAIXCAM_MODE_ZONE)         // 寻找己方安全区，按team跟随整区/分界线
 
 void Maixcam_init(void);                                    // 初始化：清状态 + 开 DMA 空闲中断接收
 
