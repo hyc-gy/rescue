@@ -63,6 +63,7 @@ static uint8_t SEARCH_angle_init = 0U;                     // 搜索角度是否
 static uint8_t lost_mode = 0U;                             // 目标丢失模式
 static uint8_t last_match = 0U;                            // 上一次匹配的目标类型
 static uint8_t ready_to_grab = 0U;                         // 是否已准备夹紧
+static uint32_t grasp_open_ms = 0U;                        // 夹爪张开时刻，用于 3 秒超时
 static uint8_t is_near = 0U;                               // 是否已贴到跟前
 static uint8_t empty_ticks = 0U;                          // 是否已确认类别/数量
 static uint8_t pose_finished = 0U;                         // 是否已确认目标有效
@@ -106,6 +107,9 @@ static void enter_state(RescueGrabState state)
     is_near = 0U;
     empty_ticks = 0U;
     pose_finished = 0U;
+    ready_to_grab = 0U;
+    grasp_open_ms = 0U;
+    grab_confirm_ticks = 0U;
     set_vision_y_kp(0.12f);
 }
 
@@ -479,12 +483,21 @@ void rescue_grab_task(void *pvParameters)
             //     grab_posture(); // 合爪
             //     enter_state(RESCUE_GRAB_CONFIRM_CARGO);
             // }
-            if (my_car.vision_manager.y >= 260) {
+            if (!ready_to_grab && my_car.vision_manager.y >= 260) {
                 open_posture();
-                //uint16_t new_target = 170;
-                //set_vision_angle(new_target);
-                //my_delay_ms(100);
-                ready_to_grab =1;
+                ready_to_grab = 1U;
+                grasp_open_ms = HAL_GetTick();      // 记录张开时刻，开始 3 秒计时
+            }
+            /* 夹爪张开超过 3 秒仍未满足合爪条件 → 强制合爪并进入确认 */
+            if (ready_to_grab && (uint32_t)(HAL_GetTick() - grasp_open_ms) >= 3000U) {
+                ready_to_grab = 0U;
+                grasp_open_ms = 0U;
+                grab_confirm_ticks = 0U;
+                motor_set_state(MOTOR_STOP);
+                grab_posture();
+                Set_Vision_Mode(MAIXCAM_MODE_CONFIRM_CARGO);
+                enter_state(RESCUE_GRAB_CONFIRM_CARGO);
+                break;
             }
             if (my_car.vision_manager.y >= 260) {
                 uint16_t new_target = 183;
@@ -498,16 +511,17 @@ void rescue_grab_task(void *pvParameters)
                 }
                 break;
             }
-            if(ready_to_grab && cargo_matches_selected_target() && TIM1->CCR2 == 183 && (my_car.vision_manager.y >= 240||(selected_type == MAIXCAM_MODE_CORE_MATERIAL && my_car.vision_manager.y >= 240)))
+            if(ready_to_grab && cargo_matches_selected_target() && TIM1->CCR2 == 183 && (my_car.vision_manager.y >= 240||(selected_type == MAIXCAM_MODE_PATIENT && my_car.vision_manager.y >= 225)))
             {
 
                 grab_confirm_ticks ++;
                 motor_set_state(MOTOR_STOP);
-                if(grab_confirm_ticks >= 15U)
+                if(grab_confirm_ticks >= 10U)
                 {
                     HAL_GPIO_TogglePin(GPIOE, GPIO_PIN_3);
                     grab_confirm_ticks = 0U;
                     ready_to_grab =0;
+                    grasp_open_ms = 0U;
                     grab_posture();
                     Set_Vision_Mode(MAIXCAM_MODE_CONFIRM_CARGO);
                     enter_state(RESCUE_GRAB_CONFIRM_CARGO);
@@ -518,10 +532,13 @@ void rescue_grab_task(void *pvParameters)
 
         /* --- 夹持确认：只统计确认 ROI 的类别数，连续多帧正确才继续 --- */
         case RESCUE_GRAB_CONFIRM_CARGO:
-            //grab_posture(); // 确认期间保持夹紧，避免物品掉落
+            grab_posture(); // 确认期间保持夹紧，避免物品掉落
             motor_set_state(MOTOR_STOP);
-            set_vision_angle(195);
-            if(TIM1->CCR2 != 195) grab_delay(&last_wake, 200);
+            if(TIM1->CCR2 != 195)
+            {
+                set_vision_angle(195);
+                grab_delay(&last_wake, 200);
+            }
             Set_Vision_Mode(MAIXCAM_MODE_CONFIRM_CARGO);
             if (vision_fresh && my_car.vision_manager.target_mode == MAIXCAM_MODE_CONFIRM_CARGO &&
                 (!confirm_sequence_valid || my_car.vision_manager.sequence != confirm_last_sequence))
@@ -575,6 +592,7 @@ void rescue_grab_task(void *pvParameters)
 
         /* --- 接近投放区：先找到投放区，再闭环靠近 --- */
         case RESCUE_GRAB_APPROACH_ZONE:
+           Set_Vision_Mode(MAIXCAM_MODE_ZONE);
             set_vision_angle(135);
             if(!pose_finished)
             {
@@ -587,8 +605,6 @@ void rescue_grab_task(void *pvParameters)
             grab_rebase(&last_wake);
             pose_finished = 1U;
             }
-
-            Set_Vision_Mode(MAIXCAM_MODE_ZONE);
             if (!vision_fresh || my_car.vision_manager.target_mode != MAIXCAM_MODE_ZONE)
             {
                 motor_set_state(MOTOR_STOP);
@@ -649,23 +665,28 @@ void rescue_grab_task(void *pvParameters)
             if (my_car.vision_manager.y >= GRAB_ZONE_APPROACH_Y)
             {
                 motor_set_state(MOTOR_STOP);
-                // float cur_yaw = my_car.angle_manager.yaw;
-                // if(cur_yaw < 140.0f && cur_yaw > -140.0f)
-                // {
-                //     my_car.angle_manager.target_yaw = 180;
-                //     my_car.pose_manager.target_y = my_car.pose_manager.y - 0.3 * sinf(cur_yaw);
-                //     my_car.pose_manager.target_x = my_car.pose_manager.x;
-                //     my_car.pose_manager.finished = 0;
-                //     motor_set_state(MOTOR_POSITION);
-                //     while (my_car.pose_manager.finished == 0);
-                // }
-                // else
-                // {
-                //     my_car.pose_manager.target_y = CENTER_Y - 0.3 * sinf(cur_yaw);
-                // }
-                // motor_set_state(MOTOR_STOP);
-                // Set_Vision_Mode(MAIXCAM_MODE_CONFIRM_CARGO);
-                // enter_state(RESCUE_GRAB_PRECHECK);
+                float cur_yaw = my_car.angle_manager.yaw*PI/180.0f;
+                uint8_t sign = 0;
+                if(cur_yaw >= -165.0f && cur_yaw <= 165.0f) sign = 0;
+                else if(cur_yaw > 165.0f) sign = -1;
+                else sign = 1;
+                if(cur_yaw < 145.0f && cur_yaw > -145.0f)
+                {
+                    my_car.angle_manager.target_yaw = 180;
+                    my_car.pose_manager.target_y = my_car.pose_manager.y - 0.245 * sinf(cur_yaw)+sign*0.005f;
+                    my_car.pose_manager.target_x = my_car.pose_manager.x;
+                    my_car.pose_manager.finished = 0;
+                    motor_set_state(MOTOR_POSITION);
+                    while (my_car.pose_manager.finished == 0);
+                    my_car.pose_manager.y = CENTER_Y;
+                }
+                else
+                {
+                    my_car.pose_manager.y = CENTER_Y - 0.245 * sinf(cur_yaw)+sign*0.005f;
+                }
+                motor_set_state(MOTOR_STOP);
+                //Set_Vision_Mode(MAIXCAM_MODE_CONFIRM_CARGO);
+                //enter_state(RESCUE_GRAB_PRECHECK);
                 enter_state(RESCUE_GRAB_PUSH);
                 //my_car.pose_manager.y = CENTER_Y;
             }
@@ -673,10 +694,10 @@ void rescue_grab_task(void *pvParameters)
         /* --- 前推：一段固定时长的开环前进，把目标推进投放区 --- */
         case RESCUE_GRAB_PUSH:
             if (selected_type == MAIXCAM_MODE_PATIENT)
-                my_car.angle_manager.target_yaw = 160;
+                my_car.angle_manager.target_yaw = 165;
             else
             {
-                my_car.angle_manager.target_yaw = -160;
+                my_car.angle_manager.target_yaw = -165;
             }
             my_car.pose_manager.target_y = my_car.pose_manager.y;
             my_car.pose_manager.target_x = my_car.pose_manager.x;

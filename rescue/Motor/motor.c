@@ -330,7 +330,7 @@ void motor_task(void *pvParameters){
         if(++cnt==10)
         {
             //HC05_Printf("%d,%d\n",(int16_t)(motor_L0.measure),(int16_t)(motor_R0.measure));
-            HC05_Printf("%d,%d\n",(int)(yaw_total*100),yaw_full_circle);
+            HC05_Printf("%d,%d\n",(int)(100*my_car.pose_manager.x),(int)(100*my_car.pose_manager.y));
             //HC05_Printf("%d,%d,%d\n",(int)(my_car.angle_manager.yaw * 100),(int)(100*my_car.pose_manager.x),my_car.pose_manager.finished/*(int)(100*my_car.pose_manager.y)*/);
             cnt =0;
         }
@@ -445,10 +445,13 @@ void motor_task(void *pvParameters){
                     }
                 }
                 else{
-                    if (distance_pid_obj.bias>=0 && distance_pid_obj.bias<=0.005)
+                    if (distance_pid_obj.bias>=0 && distance_pid_obj.bias<=0.005f)
                     {
                         gyroT_pid.bias = 0;
                         distance_pid_obj.bias = 0;
+                    }
+                    if (distance_pid_obj.bias<=0.025f)
+                    {
                         yaw_pid_obj.bias = wrap(my_car.angle_manager.target_yaw - my_car.angle_manager.yaw);
                         turn_speed = error_PID(&yaw_pid_obj, &yaw_pid_param);
                     }
