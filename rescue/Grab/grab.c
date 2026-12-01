@@ -267,19 +267,23 @@ void rescue_grab_task(void *pvParameters)
         /* --- 等待队伍颜色：没设置就原地停着 --- */
         case RESCUE_GRAB_WAIT_TEAM:
             //HAL_GPIO_WritePin(GPIOE, GPIO_PIN_3, GPIO_PIN_RESET);
+            my_car.pose_manager.is_init = 0;
             motor_set_state(MOTOR_STOP);
             if (configured_team == 1U || configured_team == 2U) {
                 //HAL_GPIO_WritePin(GPIOE, GPIO_PIN_3, GPIO_PIN_RESET);
                 (void)Maixcam_SetTeam(configured_team);
                 Set_Vision_Mode(MAIXCAM_MODE_RESCUE_TARGETS);
-                // my_car.angle_manager.target_yaw = INITIAL_YAW;
-                // my_car.pose_manager.target_x = 0.0f;
-                // my_car.pose_manager.target_y = 0.0f;
-                // my_car.pose_manager.finished = 0;
-                // motor_set_state(MOTOR_POSITION);
-                // while (!my_car.pose_manager.finished);
-                // motor_set_state(MOTOR_FORWARD);
-                // my_delay_ms(2000);
+                
+                my_car.angle_manager.target_yaw = INITIAL_YAW;
+                my_car.pose_manager.target_x = -1.0f;
+                my_car.pose_manager.target_y = -1.0f;
+                my_car.pose_manager.finished = 0;
+                motor_set_state(MOTOR_POSITION);
+                while (my_car.pose_manager.finished==0);
+                my_car.pose_manager.is_init = 1;
+                motor_set_state(MOTOR_FORWARD);
+                my_delay_ms(1000);
+                
                 motor_set_state(MOTOR_STOP);
                 enter_state(RESCUE_GRAB_SEARCH);
             }
