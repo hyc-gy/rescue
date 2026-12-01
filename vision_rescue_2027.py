@@ -52,12 +52,12 @@ import struct   # 协议帧的二进制打包/解包，统一使用网络字节�
 # 1) 可调参数
 # ============================================================================
 
-MODEL_PATH = "/root/models/rescue_2027/model_333615.mud"
+MODEL_PATH = "/root/models/rescue_2027/model_334108.mud"
 # 必须与模型内置标签顺序严格一致。语义由训练数据决定，颜色仅为初赛提示。
 # class_id 是模型标签下标；协议 type 使用下方 TYPE_BY_LABEL 的固定映射。
 LABELS = (
-    "Blue_Zone", "Red_Zone", "Red_Zone_Split", "Blue_Zone_Split",
-    "CORE_MATERIAL", "PATIENT", "NORMAL_MATERIAL", "HAZARD",
+    "NORMAL_MATERIAL", "HAZARD", "Red_Zone", "Red_Zone_Split",
+    "Blue_Zone", "Blue_Zone_Split", "CORE_MATERIAL", "PATIENT",
 )
 CONF_THRESHOLD = 0.50   # 检测、计数和预览共用门槛，包含等于 0.50 的框
 IOU_THRESHOLD = 0.45    # NMS 的 IoU 阈值：越大保留的重复框越多，越小删得越狠
@@ -75,8 +75,7 @@ SEARCH_ROI = (0.0, 0.0, 1.0, 1.0)
 # 第三姿态的整幅画面就是夹子检查范围，因此运输确认不再额外裁掉画面上部。
 # 必须由业务流程等低头动作稳定并取得新画面后再确认，mode=9本身不代表舵机已到位。
 CONFIRM_ROI = (0.0, 0.0, 1.0, 1.0)
-SPLIT_CONFIRM_FRAMES = 10  # 切换前连续新画面均需通过区域包含检查
-LOG_INTERVAL_MS = 500     # MaixVision终端：状态变化立即输出，普通数据每500ms输出一次。
+LOG_INTERVAL_MS = 200     # MaixVision终端：状态变化立即输出，普通数据每200ms输出一次。
 VERSION = 3                                        # 协议版本，命令帧与结果帧必须一致
 # 结果帧正文格式：10 个 uint8 + 4 个 uint16 + 2 个 uint8，共 20 字节，大端。
 # 依次为 version,seq,mode,team,type,count,hazard,normal,core,patient,cx,cy,w,h,score,valid
@@ -281,18 +280,15 @@ def center_in_box(obj, box):
 
 
 class ZoneFollower:
-    """己方整体安全区/分界线选择；模式5通过原24字节回传当前参照。
+    """模式5按本帧结果选择己方参照：分界线优先，其次整区，否则搜索。
 
-    每张新推理画面只调用一次 update。重新进入找区模式或更换队伍需 reset。
-    跟线时任一帧漏检立即清零，退回本帧整区或搜索；重新连续确认10帧才跟线。
+    不累计确认帧，不要求分界线落在整区框内，也不沿用上一帧的检测框。
     """
 
     def __init__(self):
         self.reset()
 
     def reset(self):
-        self.confirm_frames = 0
-        self.following_split = False
         self.state = "SEARCH"
 
     def update(self, objects, team, now_ms):
@@ -301,22 +297,12 @@ class ZoneFollower:
         zone_label, split_label = TEAM_ZONE_LABELS[team]
         zones = [o for o in objects if valid_detection(o) and LABELS[o.class_id] == zone_label]
         splits = [o for o in objects if valid_detection(o) and LABELS[o.class_id] == split_label]
-        # 同类存在多个框时优先置信度；暂不加入跳变过滤或跟踪匹配。
-        zone = max(zones, key=lambda o: o.score, default=None)
-        if self.following_split:
-            # 已通过确认，不再依赖本帧整体安全区是否可见。
-            split = max(splits, key=lambda o: o.score, default=None)
-            if split is not None:
-                self.state = "SPLIT"
-                return split
-            self.reset()  # 本帧漏检即清零；下方立即选择本帧整区，否则进入搜索。
-        contained = [o for o in splits if any(center_in_box(o, z) for z in zones)]
-        split = max(contained, key=lambda o: o.score, default=None)
-        self.confirm_frames = self.confirm_frames + 1 if split is not None else 0
-        if self.confirm_frames >= SPLIT_CONFIRM_FRAMES:
-            self.following_split = True
+        # 同类多个框时取最高置信度；己方分界线始终优先于己方整区。
+        split = max(splits, key=lambda o: o.score, default=None)
+        if split is not None:
             self.state = "SPLIT"
             return split
+        zone = max(zones, key=lambda o: o.score, default=None)
         self.state = "ZONE" if zone is not None else "SEARCH"
         return zone
 
@@ -350,7 +336,7 @@ def navigation_observation(follower, target, mode, team, now_ms):
         "bbox": (target.x + target.w / 2, target.y + target.h / 2, target.w, target.h)
                 if visible else None,
         "confidence": target.score if visible else 0.0,
-        "confirm_frames": follower.confirm_frames if purpose is not None else 0,
+        "confirm_frames": 0,  # 仅保留回调字段兼容，当前策略不累计确认帧。
         "hold_remaining_ms": 0,  # 保留回调字段兼容；已取消漏检保持，恒为0。
     }
 
@@ -504,7 +490,6 @@ def format_debug_status(mode, team, source, navigation, target, count, cargo_cou
     text = "[视觉状态] 队伍=%s；模式=%d（%s）；配置来源=%s\n当前=%s；目标=%s" % (
         TEAM_NAMES_CN[team], mode, MODE_NAMES_CN[mode], source, state, detail)
     if returning:
-        text += "\n分界线确认=%d/%d帧" % (navigation["confirm_frames"], SPLIT_CONFIRM_FRAMES)
         text += "\n当前参照坐标使用24字节结果帧；额外导航状态已交发送适配" if navigation_connected else "\n当前参照坐标使用24字节结果帧；搜索状态尚未回传"
     else:
         text += "；可选目标=%d" % count
@@ -553,21 +538,15 @@ def main(navigation_sender=None):
     config_source = "代码固定配置"
     last_log_key = None
     last_log_ms = 0
-    # 仅供MaixVision诊断：TX是写入尝试次数，write=24不代表STM32已收到。
-    tx_attempts = tx_errors = rx_bytes = accepted_commands = 0
-    last_rx = b""
 
     while not app.need_exit():
         # --- 1) 接收 STM32 命令：一次 read 可能包含多条，只保留最后一条有效命令 ---
         chunk = serial.read(256)
         if chunk:
-            rx_bytes += len(chunk)
-            last_rx = bytes(chunk[-32:])
             for command_mode, command_team in parser.feed(chunk):
                 # 帧格式仍兼容team=0，但不让未配置命令覆盖启动前选好的队伍。
                 # 模式和队伍一起采用，避免只改模式却误用另一队伍。
                 if command_team in TEAM_ZONE_LABELS:
-                    accepted_commands += 1
                     if config_source != "STM32主控命令" or (mode, team) != (command_mode, command_team):
                         print("[主控命令] %s，模式%d（%s） → %s，模式%d（%s）" % (
                             TEAM_NAMES_CN[team], mode, MODE_NAMES_CN[mode],
@@ -581,7 +560,7 @@ def main(navigation_sender=None):
         objects = detector.detect(frame, conf_th=CONF_THRESHOLD, iou_th=IOU_THRESHOLD)
 
         # 模式5只负责己方安全区参照，物资/伤员投放方向由主控决定。
-        # 先跟整区，连续确认10帧后跟线；漏检立即回退，无参照不沿用旧框。
+        # 本帧有己方分界线就直接跟线，否则跟整区；两者都没有则搜索。
         context = (mode, team) if mode == Mode.SAFE_ZONE else None
         if context != zone_context:
             zone_follower.reset()
@@ -607,19 +586,11 @@ def main(navigation_sender=None):
 
         # --- 4) 回传结果帧，并递增 8 位帧序号（STM32 用它去重） ---
         packet = result_packet(sequence, mode, team, target, count, cargo_counts)
-        written = serial.write(packet)
-        tx_attempts += 1
-        if written != len(packet):
-            tx_errors += 1
+        serial.write(packet)
         navigation["sequence"] = sequence
         if navigation_sender is not None:
             navigation_sender(serial, navigation)
         sequence = (sequence + 1) & 255
-
-        if mode == Mode.CONFIRM_CARGO:
-            # 模式9逐帧短日志：读取本次实际发送报文，不能把相机帧数当成主控确认次数。
-            print("[CONFIRM] t=%d seq=%d N=%d C=%d P=%d H=%d num=%d write=%d/24" % (
-                observed_ms, packet[3], packet[9], packet[10], packet[11], packet[8], packet[7], written), flush=True)
 
         # 日志使用标准输出供MaixVision查看，不向STM32串口写入中文文本。
         # 模式、队伍、来源或导航状态变化立即打印；坐标/计数按时间间隔刷新，避免逐帧刷屏。
@@ -643,12 +614,6 @@ def main(navigation_sender=None):
                     print("[物块检测] %s；中心=(%.1f,%.1f)；宽高=(%.1f,%.1f)；置信度=%.2f" % (
                         LABEL_NAMES_CN[LABELS[obj.class_id]], obj.x + obj.w / 2,
                         obj.y + obj.h / 2, obj.w, obj.h, obj.score), flush=True)
-            # 实际送入UART的报文；与视觉摘要共用节流，不逐帧刷屏。
-            print("[UART] TX=%d err=%d write=%d/%d RX=%d CMD=%d seq=%d num=%d" % (
-                tx_attempts, tx_errors, written, len(packet), rx_bytes, accepted_commands, packet[3], packet[7]), flush=True)
-            print("[UART-TX] " + packet.hex(), flush=True)
-            if last_rx:
-                print("[UART-RX last32] " + last_rx.hex(), flush=True)
             last_log_key, last_log_ms = log_key, observed_ms
 
         # --- 5) 本地调试绘图：命中目标画绿框，其余画红框，并标出 ROI ---
@@ -674,8 +639,7 @@ def main(navigation_sender=None):
         name = LABELS[selected.class_id] if selected is not None else "NONE"
         frame.draw_string(0, 32, name, color=image.COLOR_GREEN)
         if context is not None:
-            frame.draw_string(0, 48, "Local:%s %d/%d" % (
-                zone_follower.state, zone_follower.confirm_frames, SPLIT_CONFIRM_FRAMES), color=image.COLOR_WHITE)
+            frame.draw_string(0, 48, "Local:%s" % zone_follower.state, color=image.COLOR_WHITE)
             frame.draw_string(0, 64, "Ref UART on; state adapter on" if navigation_sender is not None else "Ref UART on; state pending", color=image.COLOR_WHITE)
             frame.draw_string(0, 80, navigation["action"], color=image.COLOR_WHITE)
         screen.show(frame)
