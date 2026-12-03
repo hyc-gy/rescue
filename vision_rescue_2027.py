@@ -53,12 +53,9 @@ import struct   # 协议帧的二进制打包/解包，统一使用网络字节�
 # ============================================================================
 
 MODEL_PATH = "/root/models/rescue_2027/model_334108.mud"
-# 必须与模型内置标签顺序严格一致。语义由训练数据决定，颜色仅为初赛提示。
-# class_id 是模型标签下标；协议 type 使用下方 TYPE_BY_LABEL 的固定映射。
-LABELS = (
-    "NORMAL_MATERIAL", "HAZARD", "Red_Zone", "Red_Zone_Split",
-    "Blue_Zone", "Blue_Zone_Split", "CORE_MATERIAL", "PATIENT",
-)
+# 启动时从detector.labels读取实际顺序，不再手工维护模型class_id排列。
+# 只允许下方TYPE_BY_LABEL中的八类名称，串口type仍按名称固定映射。
+LABELS = ()  # 模型加载并通过标签检查后填入，供所有选物、计数和绘图逻辑共用。
 CONF_THRESHOLD = 0.50   # 检测、计数和预览共用门槛，包含等于 0.50 的框
 IOU_THRESHOLD = 0.45    # NMS 的 IoU 阈值：越大保留的重复框越多，越小删得越狠
 # 加权面积相同时，用位置代价打破平局；这里不是实际测距。
@@ -506,6 +503,8 @@ def main(navigation_sender=None):
     此回调每张推理新画面调用一次，与原24字节结果帧共享sequence。
     未提供回调时不发送臆定扩展帧，终端明确显示未接入；原7/24字节协议照常工作。
     """
+    global LABELS
+
     # 配置在启动前完成，不设置 WAIT_TEAM 等待状态，也不擅自默认红蓝。
     if INITIAL_MODE not in VALID_MODES or INITIAL_TEAM not in TEAM_ZONE_LABELS:
         raise ValueError("启动前请设置 INITIAL_MODE，并将 INITIAL_TEAM 填为1（蓝）或2（红）")
@@ -520,8 +519,12 @@ def main(navigation_sender=None):
     # 明确让结果对应当前输入画面，避免双缓冲把转姿态前的结果带入新阶段。
     detector = nn.YOLOv5(model=MODEL_PATH, dual_buff=False)
     model_labels = getattr(detector, "labels", None)
-    if model_labels is None or tuple(model_labels) != LABELS:
-        raise RuntimeError("模型标签不一致；需要 %r，实际 %r" % (LABELS, model_labels))
+    labels = tuple(model_labels) if model_labels is not None else ()
+    # 顺序可以变化，但名称集合和数量必须完全一致；长度检查也会拒绝重复标签。
+    if len(labels) != len(TYPE_BY_LABEL) or set(labels) != set(TYPE_BY_LABEL):
+        raise RuntimeError("模型标签名称不一致（顺序不限，不能缺失、重复或新增）；需要 %r，实际 %r" % (
+            tuple(TYPE_BY_LABEL), model_labels))
+    LABELS = labels  # 必须使用模型原顺序，不能排序，否则class_id会被解释成别的类别。
 
     # 把 A16/A17 复用为 UART0 的 TX/RX，用于和 STM32 通信
     for pin, function in (("A16", "UART0_TX"), ("A17", "UART0_RX")):
