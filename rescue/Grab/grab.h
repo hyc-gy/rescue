@@ -30,10 +30,10 @@
 //场地坐标
 #if(initial_pose == 1)
 #define CENTER_Y -1.25f//-1.35
-#define INITIAL_YAW -45.0f//
+#define INITIAL_YAW -35.0f//
 #else
 #define CENTER_Y 1.25f//1.35
-#define INITIAL_YAW 45.0f
+#define INITIAL_YAW 35.0f
 #endif
 #define PATIENT_ZONE_Y CENTER_Y+0.15f
 #define MATERIAL_ZONE_Y CENTER_Y-0.15f

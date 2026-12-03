@@ -72,6 +72,7 @@ struct Pose_Manager{
     float speed_mps;
     uint8_t imu_fresh;
     float distance;
+    uint8_t is_init;
     uint8_t valid;
     uint8_t finished;
 };

@@ -2,6 +2,7 @@
 #include "pid.h"
 #include "pose_estimator.h"
 #include "collision_guard.h"
+#include "rudder_control.h"
 #include "stdlib.h"
 #include "common.h"
 #include "math.h"
@@ -251,47 +252,131 @@ static float r1_test_target = 0;
 static uint8_t cnt = 0;
 
 /* ===== 碰撞恢复参数 ===== */
-#define COLLISION_HOLD_MS       300U    // 碰撞后先停车等待的时间
-#define COLLISION_ESCAPE_MS     300U    // 倒退脱困的持续时间
-#define COLLISION_ESCAPE_PWM    300     // 脱困时使用的倒退 PWM
+#define COLLISION_HOLD_MS            300U    // 碰撞后先停车等待的时间
+#define COLLISION_ESCAPE_MS          300U    // 倒退脱困的持续时间
+#define COLLISION_ESCAPE_PWM         300     // 脱困时使用的倒退 PWM
+#define COLLISION_RETREAT_MAX        4U      // 连续倒退多少次仍碰撞后开始旋转
+#define COLLISION_OPEN_CLAW_AFTER    3U      // 连续倒退多少次后张开夹爪
+#define COLLISION_ROTATE_MS          500U    // 顺时针/逆时针旋转的持续时间
+#define COLLISION_ROTATE_PWM         350     // 原地旋转使用的 PWM
+#define COLLISION_RETREAT_QUIET_MS   3000U   // 超过该时间没有碰撞则重新计数
 
 /* 碰撞恢复：非阻塞状态机，每 10ms 推进一步
  * 返回 1 表示正在恢复，调用方应跳过正常电机控制
  * 阶段1：停车等待 → 尝试解除锁存
  * 阶段2：倒退脱困
+ * 阶段3：连续倒退 4 次仍不行 → 顺时针旋转
+ * 阶段4：顺时针仍不行 → 逆时针旋转；再不行 → 回到阶段1重新循环
  * 恢复期间 motor_task 独占电机，grab_task 写入的 motor_state 不生效；
  * 恢复结束时强制置 MOTOR_STOP，避免残留的旧运动指令让小车再次撞上去。 */
 static uint8_t collision_recover_step(uint32_t now)
 {
     static uint32_t since = 0U;
-    static uint8_t  phase = 0U;          /* 0=正常 1=停车等待 2=倒退脱困 */
+    static uint32_t last_retreat_ms = 0U;
+    static uint8_t  phase = 0U;          /* 0=正常 1=停车等待 2=倒退 3=顺时针 4=逆时针 */
+    static uint8_t  retreat_count = 0U;  /* 连续倒退次数 */
 
-    if (collision_guard_blocked() && phase != 1U) {
-        phase = 1U;
-        since = now;
+    /* 新一轮碰撞：只有在空闲阶段才重新启动恢复流程 */
+    if (collision_guard_blocked() && phase == 0U) {
+        /* 距上次倒退超过静默时间，认为不是同一处卡死，重新计数 */
+        if ((uint32_t)(now - last_retreat_ms) >= COLLISION_RETREAT_QUIET_MS) {
+            retreat_count = 0U;
+        }
+
+        /* 连续倒退 3 次后仍然碰撞：先张开夹爪，释放可能卡住的目标 */
+        if (retreat_count >= COLLISION_OPEN_CLAW_AFTER) {
+            open_posture();
+        }
+
+        if (retreat_count >= COLLISION_RETREAT_MAX) {
+            /* 已经连续倒退 4 次仍然碰撞：先顺时针旋转 */
+            if (collision_guard_clear()) {
+                phase = 3U;
+                since = now;
+                retreat_count = 0U;
+            } else {
+                phase = 1U;              /* 保险杠还按着，先停车等待 */
+                since = now;
+            }
+        } else {
+            phase = 1U;
+            since = now;
+        }
         motor_set_state(MOTOR_STOP);     /* 立刻抢占控制权，丢弃旧的运动指令 */
         motor_pid_clear();
     }
     if (phase == 0U) return 0U;
 
-    if (phase == 1U) {
-        motor_set_pwm(1, 0);             /* 先停稳，释放机械应力 */
+    switch (phase) {
+    case 1U: /* 停车等待，尝试解除锁存 */
+        motor_set_pwm(1, 0);
         motor_set_pwm(2, 0);
         if ((uint32_t)(now - since) >= COLLISION_HOLD_MS) {
             if (collision_guard_clear()) { phase = 2U; since = now; }
             else since = now;            /* 保险杠未松开，稍后再试 */
         }
-    } else {
+        break;
+
+    case 2U: /* 倒退脱困 */
         if ((uint32_t)(now - since) < COLLISION_ESCAPE_MS) {
-            motor_set_pwm(1, -COLLISION_ESCAPE_PWM);   /* 倒退脱困 */
+            motor_set_pwm(1, -COLLISION_ESCAPE_PWM);
             motor_set_pwm(2, -COLLISION_ESCAPE_PWM);
         } else {
             motor_set_pwm(1, 0);
             motor_set_pwm(2, 0);
             motor_pid_clear();
-            motor_set_state(MOTOR_STOP); /* 交还控制权，且不保留旧指令 */
-            phase = 0U;                  /* 恢复完成 */
+            motor_set_state(MOTOR_STOP);
+            retreat_count++;             /* 记录一次连续倒退 */
+            last_retreat_ms = now;
+            phase = 0U;                  /* 交还控制权；若仍碰撞，下一拍重新进入 */
         }
+        break;
+
+    case 3U: /* 顺时针旋转 */
+        open_posture();                  /* 旋转期间保持夹爪张开 */
+        if ((uint32_t)(now - since) < COLLISION_ROTATE_MS) {
+            motor_set_pwm(1, -COLLISION_ROTATE_PWM);
+            motor_set_pwm(2,  COLLISION_ROTATE_PWM);
+        } else {
+            motor_set_pwm(1, 0);
+            motor_set_pwm(2, 0);
+            if (collision_guard_blocked()) {
+                if (collision_guard_clear()) { phase = 4U; since = now; }
+                else { phase = 1U; since = now; }   /* 还按着，回到等待 */
+            } else {
+                motor_pid_clear();
+                motor_set_state(MOTOR_STOP);
+                retreat_count = 0U;
+                phase = 0U;
+            }
+        }
+        break;
+
+    case 4U: /* 逆时针旋转 */
+        open_posture();                  /* 旋转期间保持夹爪张开 */
+        if ((uint32_t)(now - since) < COLLISION_ROTATE_MS) {
+            motor_set_pwm(1,  COLLISION_ROTATE_PWM);
+            motor_set_pwm(2, -COLLISION_ROTATE_PWM);
+        } else {
+            motor_set_pwm(1, 0);
+            motor_set_pwm(2, 0);
+            if (collision_guard_blocked()) {
+                /* 两个方向都还不行 → 重新从"停车 + 倒退"循环 */
+                retreat_count = 0U;
+                phase = 1U;
+                since = now;
+            } else {
+                motor_pid_clear();
+                motor_set_state(MOTOR_STOP);
+                retreat_count = 0U;
+                phase = 0U;
+            }
+        }
+        break;
+
+    default:
+        phase = 0U;
+        break;
     }
     return 1U;
 }
@@ -330,7 +415,7 @@ void motor_task(void *pvParameters){
         if(++cnt==10)
         {
             //HC05_Printf("%d,%d\n",(int16_t)(motor_L0.measure),(int16_t)(motor_R0.measure));
-            HC05_Printf("%d,%d\n",(int)(yaw_total*100),yaw_full_circle);
+            HC05_Printf("%d,%d\n",(int)(100*my_car.pose_manager.x),(int)(100*my_car.pose_manager.y));
             //HC05_Printf("%d,%d,%d\n",(int)(my_car.angle_manager.yaw * 100),(int)(100*my_car.pose_manager.x),my_car.pose_manager.finished/*(int)(100*my_car.pose_manager.y)*/);
             cnt =0;
         }
@@ -445,10 +530,13 @@ void motor_task(void *pvParameters){
                     }
                 }
                 else{
-                    if (distance_pid_obj.bias>=0 && distance_pid_obj.bias<=0.005)
+                    if (distance_pid_obj.bias>=0 && distance_pid_obj.bias<=0.005f)
                     {
                         gyroT_pid.bias = 0;
                         distance_pid_obj.bias = 0;
+                    }
+                    if (distance_pid_obj.bias<=0.025f)
+                    {
                         yaw_pid_obj.bias = wrap(my_car.angle_manager.target_yaw - my_car.angle_manager.yaw);
                         turn_speed = error_PID(&yaw_pid_obj, &yaw_pid_param);
                     }
@@ -469,7 +557,14 @@ void motor_task(void *pvParameters){
 
                 motor_L0.target = forward_speed-turn_speed/2;
                 motor_R0.target = forward_speed+turn_speed/2;
-
+                if(my_car.pose_manager.is_init == 0 && initial_pose == 1)
+                {
+                    motor_R0.target = 0;
+                }
+                else if(my_car.pose_manager.is_init == 0 && initial_pose == 2)
+                {
+                    motor_L0.target = 0;
+                }
                 incremental_PID(&motor_L0,&L0_param);
                 incremental_PID(&motor_R0,&R0_param);
                 motor_set_pwm(1,(int32_t)motor_L0.output);
