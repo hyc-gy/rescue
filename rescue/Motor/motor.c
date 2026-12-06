@@ -251,14 +251,35 @@ static uint16_t r1_step_cnt = 0;
 static float r1_test_target = 0;
 static uint8_t cnt = 0;
 
+/* ===== 速度环目标值（编码器计数 / 10ms，需按实车标定） ===== */
+#define SPEED_FORWARD          22.0f
+#define SPEED_FORWARD_FAST     30.0f
+#define SPEED_BACKWARD        -22.0f
+#define SPEED_BACKWARD_LITTLE  -5.0f
+
+/* 用增量式内环同时控制左右轮速度：
+ * target 单位与 motor_Lx.measure 一致（10ms 编码器计数），
+ * 由调用方给出目标速度，PID 输出直接作为 PWM。 */
+static void motor_speed_loop(float left_target, float right_target)
+{
+    motor_L0.target = left_target;
+    motor_R0.target = right_target;
+
+    incremental_PID(&motor_L0, &L0_param);
+    incremental_PID(&motor_R0, &R0_param);
+
+    motor_set_pwm(1, (int32_t)motor_L0.output);
+    motor_set_pwm(2, (int32_t)motor_R0.output);
+}
+
 /* ===== 碰撞恢复参数 ===== */
 #define COLLISION_HOLD_MS            300U    // 碰撞后先停车等待的时间
-#define COLLISION_ESCAPE_MS          300U    // 倒退脱困的持续时间
-#define COLLISION_ESCAPE_PWM         300     // 脱困时使用的倒退 PWM
+#define COLLISION_ESCAPE_MS          500U    // 倒退脱困的持续时间
+#define COLLISION_ESCAPE_PWM         400     // 脱困时使用的倒退 PWM
 #define COLLISION_RETREAT_MAX        4U      // 连续倒退多少次仍碰撞后开始旋转
 #define COLLISION_OPEN_CLAW_AFTER    3U      // 连续倒退多少次后张开夹爪
-#define COLLISION_ROTATE_MS          500U    // 顺时针/逆时针旋转的持续时间
-#define COLLISION_ROTATE_PWM         350     // 原地旋转使用的 PWM
+#define COLLISION_ROTATE_MS          1000U    // 顺时针/逆时针旋转的持续时间
+#define COLLISION_ROTATE_PWM         400     // 原地旋转使用的 PWM
 #define COLLISION_RETREAT_QUIET_MS   3000U   // 超过该时间没有碰撞则重新计数
 
 /* 碰撞恢复：非阻塞状态机，每 10ms 推进一步
@@ -415,7 +436,7 @@ void motor_task(void *pvParameters){
         if(++cnt==10)
         {
             //HC05_Printf("%d,%d\n",(int16_t)(motor_L0.measure),(int16_t)(motor_R0.measure));
-            HC05_Printf("%d,%d\n",(int)(100*my_car.pose_manager.x),(int)(100*my_car.pose_manager.y));
+            // HC05_Printf("%d,%d\n",(int)(100*my_car.pose_manager.x),(int)(100*my_car.pose_manager.y));
             //HC05_Printf("%d,%d,%d\n",(int)(my_car.angle_manager.yaw * 100),(int)(100*my_car.pose_manager.x),my_car.pose_manager.finished/*(int)(100*my_car.pose_manager.y)*/);
             cnt =0;
         }
@@ -427,6 +448,8 @@ void motor_task(void *pvParameters){
         //motor_state=MOTOR_TRACK_TARGET;
         switch(motor_state){
             case MOTOR_STOP:
+                /* 急停仍直接切 0，同时清速度环历史，下次起步从 0 开始 */
+                motor_pid_clear();
                 motor_set_pwm(1,0);
                 motor_set_pwm(2,0);
                 //motor_set_pwm(3,0);
@@ -491,26 +514,30 @@ void motor_task(void *pvParameters){
 
                 break;
             case MOTOR_BACKWARD:
-                motor_set_pwm(1,-500);
-                motor_set_pwm(2,-500);
-                //motor_set_pwm(3,-600);
-                //motor_set_pwm(4,-600);
+                motor_speed_loop(SPEED_BACKWARD, SPEED_BACKWARD);
+                // motor_set_pwm(1,-500);
+                // motor_set_pwm(2,-500);
+                // //motor_set_pwm(3,-600);
+                // //motor_set_pwm(4,-600);
                 break;
             case MOTOR_BACKWARD_little:
-                motor_set_pwm(1,-100);
-                motor_set_pwm(2,-100);
+                motor_speed_loop(SPEED_BACKWARD_LITTLE, SPEED_BACKWARD_LITTLE);
+                // motor_set_pwm(1,-100);
+                // motor_set_pwm(2,-100);
                 break;
             case MOTOR_FORWARD_FAST:
-                motor_set_pwm(1,700);
-                motor_set_pwm(2,700);
-                //motor_set_pwm(3,200);
-                //motor_set_pwm(4,200);
+                motor_speed_loop(SPEED_FORWARD_FAST, SPEED_FORWARD_FAST);
+                // motor_set_pwm(1,700);
+                // motor_set_pwm(2,700);
+                // //motor_set_pwm(3,200);
+                // //motor_set_pwm(4,200);
                 break;
             case MOTOR_FORWARD:
-                motor_set_pwm(1,500);
-                motor_set_pwm(2,500);
-                //motor_set_pwm(3,500);
-                //motor_set_pwm(4,500);
+                motor_speed_loop(SPEED_FORWARD, SPEED_FORWARD);
+                // motor_set_pwm(1,500);
+                // motor_set_pwm(2,500);
+                // //motor_set_pwm(3,500);
+                // //motor_set_pwm(4,500);
                 break;
             case MOTOR_POSITION:
                 float turn_speed = 0;
@@ -524,7 +551,7 @@ void motor_task(void *pvParameters){
                     yaw_pid_obj.bias = wrap(my_car.angle_manager.target_yaw - my_car.angle_manager.yaw);
                     turn_speed = error_PID(&yaw_pid_obj, &yaw_pid_param);
                     forward_speed = 0;
-                    if(fabsf(yaw_pid_obj.bias) <= 4.0f)
+                    if(fabsf(yaw_pid_obj.bias) <= 1.5f)
                     {
                         my_car.pose_manager.finished = 1;
                     }
@@ -549,7 +576,7 @@ void motor_task(void *pvParameters){
                         forward_speed = 0;
                         distance_pid_obj.integral = 0;
                     }
-                    if(distance_pid_obj.bias <= 0.025 && yaw_pid_obj.bias <= 4 && yaw_pid_obj.bias >= -4)
+                    if(distance_pid_obj.bias <= 0.025 && yaw_pid_obj.bias <= 1.5f && yaw_pid_obj.bias >= -1.5f)
                     {
                         my_car.pose_manager.finished = 1;
                     }

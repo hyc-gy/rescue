@@ -23,7 +23,7 @@
 #define toward_target 1
 #define disrupt_bolls 2
 //初始位置，1=左边，2=右边
-#define initial_pose 1
+#define initial_pose 2
 #define PI 3.14159265358979323846
 struct Vision_Manager{
     uint8_t team;

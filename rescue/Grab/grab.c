@@ -44,7 +44,7 @@ typedef enum
  *
  * 任一阶段只要视觉里出现"危险物"，都会强制停车并退回 SEARCH。
  * ==========================================================================*/
-
+#define D 0.51f
 static volatile uint8_t configured_team = 0U;              // 已设置的队伍：0=未设置，1=蓝，2=红
 static RescueGrabState grab_state = RESCUE_GRAB_WAIT_TEAM; // 当前状态
 static uint8_t selected_type = MAIXCAM_TARGET_NONE;        // 本轮锁定的目标类型
@@ -250,6 +250,12 @@ void rescue_grab_task(void *pvParameters)
             vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(GRAB_TASK_PERIOD_MS));
             continue;
         }
+        if(my_car.vision_manager.target_mode == MAIXCAM_MODE_STOP)
+        {
+            motor_set_state(MOTOR_STOP);
+            enter_state(RESCUE_GRAB_SEARCH);
+            continue;
+        }
 
         /* 危险物熔断：除等待/搜索/预检/验证外，任何阶段看到危险物都立即放弃当前动作 */
         // if (vision_fresh && my_car.vision_manager.hazard_count != 0U &&
@@ -272,7 +278,7 @@ void rescue_grab_task(void *pvParameters)
             if (configured_team == 1U || configured_team == 2U) {
                 //HAL_GPIO_WritePin(GPIOE, GPIO_PIN_3, GPIO_PIN_RESET);
                 (void)Maixcam_SetTeam(configured_team);
-                Set_Vision_Mode(MAIXCAM_MODE_RESCUE_TARGETS);
+                Set_Vision_Mode(MAIXCAM_MODE_NORMAL_MATERIAL);
                 
                 my_car.angle_manager.target_yaw = INITIAL_YAW;
                 my_car.pose_manager.target_x = -1.0f;
@@ -281,8 +287,8 @@ void rescue_grab_task(void *pvParameters)
                 motor_set_state(MOTOR_POSITION);
                 while (my_car.pose_manager.finished==0);
                 my_car.pose_manager.is_init = 1;
-                motor_set_state(MOTOR_FORWARD);
-                my_delay_ms(1000);
+                motor_set_state(MOTOR_FORWARD_FAST);
+                my_delay_ms(1300);
                 
                 motor_set_state(MOTOR_STOP);
                 enter_state(RESCUE_GRAB_SEARCH);
@@ -363,10 +369,14 @@ void rescue_grab_task(void *pvParameters)
                 if (yaw_full_circle >= 2U)
                 {
                     yaw_full_circle = 0;
-                    if(TIM1->CCR2 < 180)
+                    if(TIM1->CCR2 < 183)
                     {
-                        uint16_t find_angle_target = 180;
+                        uint16_t find_angle_target = 183;
                         set_vision_angle(find_angle_target);
+                        is_near = 1;
+                        ready_to_grab = 1;
+                        open_posture();
+                        
                     }
                     else
                     {
@@ -454,14 +464,14 @@ void rescue_grab_task(void *pvParameters)
             lost_target_ticks = 0U; // 本帧看到目标，丢失计数清零
             my_car.speed_manager.x_target = GRAB_IMAGE_CENTER_X;
             my_car.speed_manager.y_target = GRAB_APPROACH_Y;
-            // if (is_near == 0U)
-            // {
-            //     set_vision_y_kp(0.23f);
-            // }
-            // else
-            // {
-            //     set_vision_y_kp(0.23f);
-            // }
+            if (is_near == 0U)
+            {
+                set_vision_y_kp(0.12f);
+            }
+            else
+            {
+                set_vision_y_kp(0.05f);
+            }
             motor_set_state(MOTOR_TRACK_TARGET); // 视觉 x/y 双 PID 闭环前进
             // /* 到达抓取距离后停车夹紧，再进入独立的夹持确认状态。 */
             // if (my_car.vision_manager.y > 155 && rudder_cur_ccr[2] < ccr_2_min)
@@ -602,7 +612,17 @@ void rescue_grab_task(void *pvParameters)
             {
             my_car.pose_manager.finished = 0;
             my_car.angle_manager.target_yaw = 180;
-            my_car.pose_manager.target_x = my_car.pose_manager.x;
+            if(my_car.vision_manager.x >= 130 || my_car.vision_manager.x <= ZONE_X+0.1f)
+            {
+                my_car.pose_manager.target_x = ZONE_X+0.15f;
+                if(first_normal_delivered==0)
+                {
+                    my_car.pose_manager.target_x = ZONE_X+0.3f;
+                }
+            }
+            else {
+                my_car.pose_manager.target_x = my_car.pose_manager.x;
+            }
             my_car.pose_manager.target_y = CENTER_Y;
             motor_set_state(MOTOR_POSITION);
             while (my_car.pose_manager.finished == 0);
@@ -669,67 +689,116 @@ void rescue_grab_task(void *pvParameters)
             if (my_car.vision_manager.y >= GRAB_ZONE_APPROACH_Y)
             {
                 motor_set_state(MOTOR_STOP);
-                float cur_yaw = my_car.angle_manager.yaw*PI/180.0f;
-                uint8_t sign = 0;
-                if(cur_yaw >= -165.0f && cur_yaw <= 165.0f) sign = 0;
-                else if(cur_yaw > 165.0f) sign = -1;
-                else sign = 1;
-                if(cur_yaw < 145.0f && cur_yaw > -145.0f)
+                // float cur_yaw = my_car.angle_manager.yaw*PI/180.0f;
+                // uint8_t sign = 0;
+                // if(cur_yaw >= -165.0f && cur_yaw <= 165.0f) sign = 0;
+                // else if(cur_yaw > 165.0f) sign = -1;
+                // else sign = 1;
+                // if(cur_yaw < 145.0f && cur_yaw > -145.0f)
+                // {
+                //     my_car.angle_manager.target_yaw = 180;
+                //     my_car.pose_manager.target_y = my_car.pose_manager.y - 0.245 * sinf(cur_yaw)+sign*0.005f;
+                //     my_car.pose_manager.target_x = my_car.pose_manager.x;
+                //     my_car.pose_manager.finished = 0;
+                //     motor_set_state(MOTOR_POSITION);
+                //     while (my_car.pose_manager.finished == 0);
+                //     my_car.pose_manager.y = CENTER_Y;
+                // }
+                // else
+                // {
+                //     my_car.pose_manager.y = CENTER_Y - 0.245 * sinf(cur_yaw)+sign*0.005f;
+                // }
+                // motor_set_state(MOTOR_STOP);
+                //Set_Vision_Mode(MAIXCAM_MODE_CONFIRM_CARGO);
+                //enter_state(RESCUE_GRAB_PRECHECK);
+                float cur_yaw = my_car.angle_manager.yaw;
+                if(cur_yaw >= 175.0f || cur_yaw <= -175.0f)
+                cur_yaw = PI;
+                else if(cur_yaw >0)
+                cur_yaw = (my_car.angle_manager.yaw+5.0f)*PI/180.0f;
+                else
+                cur_yaw = (my_car.angle_manager.yaw-5.0f)*PI/180.0f;
+                float dy=-D*sinf(cur_yaw);
+                float dx=-D*cosf(cur_yaw);
+                my_car.pose_manager.y = CENTER_Y+dy;
+                my_car.pose_manager.x = 0.18f+dx;
+                if((selected_type == MAIXCAM_MODE_CORE_MATERIAL && (cur_yaw > -3.01f && cur_yaw < 3.01f)) || (cur_yaw > -2.88f && cur_yaw < 2.88f))
                 {
                     my_car.angle_manager.target_yaw = 180;
-                    my_car.pose_manager.target_y = my_car.pose_manager.y - 0.245 * sinf(cur_yaw)+sign*0.005f;
-                    my_car.pose_manager.target_x = my_car.pose_manager.x;
+                    my_car.pose_manager.target_y = CENTER_Y;
+                    my_car.pose_manager.target_x = ZONE_X+0.1f;
                     my_car.pose_manager.finished = 0;
                     motor_set_state(MOTOR_POSITION);
                     while (my_car.pose_manager.finished == 0);
-                    my_car.pose_manager.y = CENTER_Y;
+                    grab_rebase(&last_wake);
+                    break;
                 }
-                else
-                {
-                    my_car.pose_manager.y = CENTER_Y - 0.245 * sinf(cur_yaw)+sign*0.005f;
-                }
-                motor_set_state(MOTOR_STOP);
-                //Set_Vision_Mode(MAIXCAM_MODE_CONFIRM_CARGO);
-                //enter_state(RESCUE_GRAB_PRECHECK);
                 enter_state(RESCUE_GRAB_PUSH);
-                //my_car.pose_manager.y = CENTER_Y;
             }
             break;
         /* --- 前推：一段固定时长的开环前进，把目标推进投放区 --- */
         case RESCUE_GRAB_PUSH:
-            if (selected_type == MAIXCAM_MODE_PATIENT)
-                my_car.angle_manager.target_yaw = 165;
+            float cur_yaw = my_car.angle_manager.yaw;
+            if(cur_yaw >= 175.0f || cur_yaw <= -175.0f)
+            cur_yaw = PI;
+            else if(cur_yaw >0)
+             cur_yaw = (my_car.angle_manager.yaw+5.0f)*PI/180.0f;
             else
+            cur_yaw = (my_car.angle_manager.yaw-5.0f)*PI/180.0f;
+            float dy=-D*sinf(cur_yaw);
+            float dx=-D*cosf(cur_yaw);
+            my_car.pose_manager.y = CENTER_Y+dy;
+            my_car.pose_manager.x =0.18f+dx;
+            HC05_Printf("%d,%d\n",(int)(100*my_car.angle_manager.yaw),(int)(100*my_car.pose_manager.y));
+            motor_set_state(MOTOR_STOP);
+            break;
+            float target_yaw_l = atan2(0.11-dy, -dx+0.15f)*180.0f/PI;
+            float target_yaw_r = atan2(-0.11-dy, -dx+0.15f)*180.0f/PI;
+            uint16_t dt =400;
+            if((selected_type == MAIXCAM_MODE_CORE_MATERIAL && (cur_yaw > -2.967f && cur_yaw < 2.967f))|| (cur_yaw > -2.7925f && cur_yaw < 2.7925f))
             {
-                my_car.angle_manager.target_yaw = -165;
+                if (selected_type == MAIXCAM_MODE_PATIENT)
+                    my_car.angle_manager.target_yaw = 163;
+                else
+                {
+                    my_car.angle_manager.target_yaw = -163;
+                }
+                my_car.pose_manager.target_y = CENTER_Y;
+                my_car.pose_manager.target_x = ZONE_X;
             }
-            my_car.pose_manager.target_y = my_car.pose_manager.y;
-            my_car.pose_manager.target_x = my_car.pose_manager.x;
+            else {
+                if (selected_type == MAIXCAM_MODE_PATIENT)
+                {
+                    my_car.angle_manager.target_yaw = target_yaw_l;
+                    dt = sqrtf((dy-0.11)*(dy-0.11)+(dx-0.15)*(dx-0.15))*371/0.3688f;
+                }
+                else
+                {
+                    my_car.angle_manager.target_yaw = target_yaw_r;
+                    dt = sqrtf((dy+0.11)*(dy+0.11)+(dx-0.15)*(dx-0.15))*371/0.3688f;
+                    if(selected_type == MAIXCAM_MODE_CORE_MATERIAL)
+                    dt = sqrtf((dy+0.11)*(dy+0.11)+(dx-0.15)*(dx-0.15))*371/0.3688f;
+                }
+                my_car.pose_manager.target_y = my_car.pose_manager.y;
+                my_car.pose_manager.target_x = my_car.pose_manager.x;
+            }
+
             my_car.pose_manager.finished = 0;
             motor_set_state(MOTOR_POSITION);
             while (my_car.pose_manager.finished == 0);
             grab_rebase(&last_wake);
-            if(selected_type == MAIXCAM_MODE_CORE_MATERIAL)
-            {
-                motor_set_state(MOTOR_FORWARD);
-                grab_delay(&last_wake, 570);
-            }
-            else
-            {
-                motor_set_state(MOTOR_FORWARD);
-                grab_delay(&last_wake, 500);
-            }
+            motor_set_state(MOTOR_FORWARD);
+            grab_delay(&last_wake, dt);
             motor_set_state(MOTOR_STOP);
             open_posture();
             grab_delay(&last_wake, 500);
             motor_set_state(MOTOR_BACKWARD);
-            grab_delay(&last_wake, 1000);
+            grab_delay(&last_wake, 1200);
             grab_posture();
             motor_set_state(MOTOR_STOP);
             if (first_normal_delivered == 0U)
                 first_normal_delivered = 1U;
             enter_state(RESCUE_GRAB_SEARCH);
-
             break;
         /* --- 预检：在投放前记录投放区已有的该类型数量，作为验证基线 --- */
         case RESCUE_GRAB_PRECHECK:

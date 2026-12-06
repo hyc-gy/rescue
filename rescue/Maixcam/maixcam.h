@@ -20,6 +20,7 @@ typedef enum {
     MAIXCAM_MODE_NORMAL_MATERIAL = 1,    // 寻找绿色普通物资
     MAIXCAM_MODE_CORE_MATERIAL = 2,      // 寻找黑色核心物资
     MAIXCAM_MODE_PATIENT = 3,            // 寻找橙色伤员
+    MAIXCAM_MODE_STOP = 4,             // 停止移动
     MAIXCAM_MODE_ZONE = 5,          // 寻找己方安全区，跟随整区/分界线
     MAIXCAM_MODE_RESCUE_TARGETS = 7,     // 首件送达后寻找普通物资、核心物资、伤员，排除危险物
     MAIXCAM_MODE_CONFIRM_CARGO = 9       // 低头检查范围内物品数量，不输出跟随目标

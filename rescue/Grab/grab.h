@@ -38,7 +38,7 @@
 #define PATIENT_ZONE_Y CENTER_Y+0.15f
 #define MATERIAL_ZONE_Y CENTER_Y-0.15f
 #define CENTER_X 1.46f
-#define ZONE_X 0.45f
+#define ZONE_X 0.69f
 
 
 #define grab_size                       768U    // 任务堆栈大小（字节）
