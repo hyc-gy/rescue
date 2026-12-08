@@ -52,7 +52,7 @@ import struct   # 协议帧的二进制打包/解包，统一使用网络字节�
 # 1) 可调参数
 # ============================================================================
 
-MODEL_PATH = "/root/models/rescue_2027/model_334108.mud"
+MODEL_PATH = "/root/models/rescue_2027/model_334131.mud"
 # 必须与模型内置标签顺序严格一致。语义由训练数据决定，颜色仅为初赛提示。
 # class_id 是模型标签下标；协议 type 使用下方 TYPE_BY_LABEL 的固定映射。
 LABELS = (

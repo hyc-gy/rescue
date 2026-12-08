@@ -104,11 +104,11 @@ void pid_init(void){
     Vision_y_pid_param.outputMin = -28;
     Vision_y_pid_param.differential_filterK =0.5f;
 
-    distance_pid_param.kp=25.0f;
-    distance_pid_param.ki=1.0f;
-    distance_pid_param.kd=0.0f;
-    distance_pid_param.outputMax = 15;
-    distance_pid_param.outputMin = -15;
+    distance_pid_param.kp=80.0f;
+    distance_pid_param.ki=50.0f;
+    distance_pid_param.kd=10.0f;
+    distance_pid_param.outputMax = 28;
+    distance_pid_param.outputMin = -28;
     distance_pid_param.differential_filterK =0.5f;
     
     yaw_pid_param.kp=0.45f;
@@ -129,6 +129,7 @@ void pid_init(void){
 }
 
 void motor_init(void){
+    my_car.pose_manager.is_init = 1;
     HAL_TIM_PWM_Start(&htim12,TIM_CHANNEL_1);
     HAL_TIM_PWM_Start(&htim15,TIM_CHANNEL_1);
     HAL_TIM_PWM_Start(&htim12,TIM_CHANNEL_2);
@@ -436,7 +437,7 @@ void motor_task(void *pvParameters){
         if(++cnt==10)
         {
             //HC05_Printf("%d,%d\n",(int16_t)(motor_L0.measure),(int16_t)(motor_R0.measure));
-            // HC05_Printf("%d,%d\n",(int)(100*my_car.pose_manager.x),(int)(100*my_car.pose_manager.y));
+            HC05_Printf("%d,%d\n",(int)(100*my_car.pose_manager.x),(int)(100*my_car.pose_manager.y));
             //HC05_Printf("%d,%d,%d\n",(int)(my_car.angle_manager.yaw * 100),(int)(100*my_car.pose_manager.x),my_car.pose_manager.finished/*(int)(100*my_car.pose_manager.y)*/);
             cnt =0;
         }
