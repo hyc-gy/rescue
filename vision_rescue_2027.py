@@ -53,13 +53,12 @@ import struct   # 协议帧的二进制打包/解包，统一使用网络字节�
 # ============================================================================
 
 MODEL_PATH = "/root/models/rescue_2027/model_334131.mud"
-# 必须与模型内置标签顺序严格一致。语义由训练数据决定，颜色仅为初赛提示。
-# class_id 是模型标签下标；协议 type 使用下方 TYPE_BY_LABEL 的固定映射。
-LABELS = (
-    "NORMAL_MATERIAL", "HAZARD", "Red_Zone", "Red_Zone_Split",
-    "Blue_Zone", "Blue_Zone_Split", "CORE_MATERIAL", "PATIENT",
-)
-CONF_THRESHOLD = 0.50   # 检测、计数和预览共用门槛，包含等于 0.50 的框
+
+# 启动时从detector.labels读取实际顺序，不再手工维护模型class_id排列。
+# 只允许下方TYPE_BY_LABEL中的八类名称，串口type仍按名称固定映射。
+LABELS = ()  # 模型加载并通过标签检查后填入，供所有选物、计数和绘图逻辑共用。
+CONF_THRESHOLD = 0.50   # 选物、计数、预览和导航门槛，包含等于0.50的框
+ZONE_EXCLUSION_CONF_THRESHOLD = 0.40  # 仅红蓝整体安全区排除物块时使用；低分框不显示、不导航
 IOU_THRESHOLD = 0.45    # NMS 的 IoU 阈值：越大保留的重复框越多，越小删得越狠
 # 加权面积相同时，用位置代价打破平局；这里不是实际测距。
 TARGET_X_WEIGHT = 0.65  # 横向居中项权重（偏离画面中线越远，代价越大）
@@ -75,6 +74,9 @@ SEARCH_ROI = (0.0, 0.0, 1.0, 1.0)
 # 第三姿态的整幅画面就是夹子检查范围，因此运输确认不再额外裁掉画面上部。
 # 必须由业务流程等低头动作稳定并取得新画面后再确认，mode=9本身不代表舵机已到位。
 CONFIRM_ROI = (0.0, 0.0, 1.0, 1.0)
+CONFIRM_CORE_MIN_CENTER_Y = 135  # 仅模式9：核心物资中心y<135视为夹外，不计入核心数和num。
+RECENT_ZONE_MS = 600     # 最近0.6秒见过红/蓝整体安全区，启动接近前复核。
+START_REVIEW_MS = 300    # 相机发出停车回报后复核0.3秒，不等待停稳反馈。
 LOG_INTERVAL_MS = 200     # MaixVision终端：状态变化立即输出，普通数据每200ms输出一次。
 VERSION = 3                                        # 协议版本，命令帧与结果帧必须一致
 # 结果帧正文格式：10 个 uint8 + 4 个 uint16 + 2 个 uint8，共 20 字节，大端。
@@ -103,13 +105,14 @@ class TargetType:
 
 
 class Mode:
-    """命令帧中的 mode 字段，决定“当前要找什么”。"""
+    """识别任务模式；STOP仅为相机结果帧中的停车回报，不是识别任务。"""
 
     OBSERVE = 0  # 调试观察三类可搬运物；保留现有选物输出。
     NORMAL_MATERIAL = 1
     CORE_MATERIAL = 2
     PATIENT = 3
-    # 4、6、8停用；原回物资区/伤员区合并为5。剩余模式不重新编号。
+    STOP = 4  # 仅结果回报：停车并保持，主控须优先处理，不进入普通丢失/模式9。
+    # 6、8停用；原回物资区/伤员区合并为5。剩余模式不重新编号。
     SAFE_ZONE = 5  # 寻找己方安全区，送往哪半区由主控决定。
     RESCUE_TARGETS = 7  # 首件送达后的三类可搬运物选取，危险物不选。
     CONFIRM_CARGO = 9  # 只统计CONFIRM_ROI内类别，不输出导航目标。
@@ -148,13 +151,13 @@ TEAM_ZONE_LABELS = {
     1: ("Blue_Zone", "Blue_Zone_Split"),
     2: ("Red_Zone", "Red_Zone_Split"),
 }
-# 当前仅使用以下7种模式；4、6、8不接受，不与type编号混用。
+# 以下仅为可接受的识别任务；4是相机临时停车回报，不接受为识别命令。
 VALID_MODES = (0, 1, 2, 3, 5, 7, 9)
 # 固定调试配置：平时直接修改下面两个数字，保存后通过 MaixVision 在相机运行。
 # 配置不变时可以一直沿用，无需每次启动重新填写；暂时不用触屏选队。
 # 模式：0=观察全部可搬运物，1=普通物资，2=核心物资，3=伤员，
 #       5=寻找己方安全区，7=寻找三类可搬运物，9=运输确认。
-# 4、6、8不可用；例如只调蓝方找区，填写 INITIAL_MODE=5、INITIAL_TEAM=1。
+# 4仅用于停车回报，不能填INITIAL_MODE；6/8停用。蓝方找区例：MODE=5、TEAM=1。
 # 注意：这两项是启动初值；收到 STM32 的有效模式/队伍命令后，仍会采用命令值。
 # 本轮先调蓝方、1号位；出发位对应的起步动作由主控执行，不占用Mode模式号。
 INITIAL_MODE = 9  # 默认启动为夹内物品数量确认；收到有效STM32命令后按主控模式运行。
@@ -267,9 +270,9 @@ def point_in_roi(cx, cy, image_width, image_height, roi):
             and top <= cy / image_height <= bottom)
 
 
-def valid_detection(obj):
-    """预览、筛选和计数使用同一门槛；不限制相邻帧位置变化。"""
-    return (0 <= obj.class_id < len(LABELS) and obj.score >= CONF_THRESHOLD
+def valid_detection(obj, conf_threshold=CONF_THRESHOLD):
+    """默认0.50；只有排除物块用的整体安全区显式传入独立门槛。"""
+    return (0 <= obj.class_id < len(LABELS) and obj.score >= conf_threshold
             and obj.w > 0 and obj.h > 0)
 
 
@@ -354,7 +357,9 @@ def select_target(objects, mode, team, image_width, image_height, roi=SEARCH_ROI
     if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
         raise ValueError("目标选择ROI无效")
     allowed = allowed_types(mode, team)
-    zones = [o for o in objects if valid_detection(o) and LABELS[o.class_id] in ZONE_LABELS]
+    # 低分整体安全区只作禁取范围，不改变物块、预览、计数及模式5的门槛。
+    zones = [o for o in objects if valid_detection(o, ZONE_EXCLUSION_CONF_THRESHOLD)
+             and LABELS[o.class_id] in ZONE_LABELS]
     candidates = [o for o in objects if valid_detection(o)
                   and TYPE_BY_LABEL.get(LABELS[o.class_id]) in allowed
                   and point_in_roi(o.x + o.w / 2, o.y + o.h / 2,
@@ -368,6 +373,78 @@ def select_target(objects, mode, team, image_width, image_height, roi=SEARCH_ROI
     ))
     # count 表示“当前模式下可见候选数”，上限 255 以适配协议单字节字段
     return candidates[0] if candidates else None, min(len(candidates), 255)
+
+
+def all_candidates_in_zone(objects, mode, team, image_width, image_height, roi=SEARCH_ROI):
+    """区分全部被安全区排除与普通漏检；候选条件与select_target一致。"""
+    allowed = allowed_types(mode, team)
+    candidates = [o for o in objects if valid_detection(o)
+                  and TYPE_BY_LABEL[LABELS[o.class_id]] in allowed
+                  and point_in_roi(o.x + o.w / 2, o.y + o.h / 2,
+                                   image_width, image_height, roi)]
+    if not candidates:
+        return False  # 真正没看到可选类别，不触发区内停车特例。
+    zones = [o for o in objects if valid_detection(o, ZONE_EXCLUSION_CONF_THRESHOLD)
+             and LABELS[o.class_id] in ZONE_LABELS]
+    return all(any(center_in_box(o, z) for z in zones) for o in candidates)
+
+
+class StartReview:
+    """启动前及跟随中全区内特例复核；可换候选，不关联个体、不累计帧。
+
+    本轮放行后，只要仍有合法候选就不重复复核；候选全部消失或工作模式/
+    队伍改变时重新布防。已放行后突然全部候选入区，先停车复核再恢复原结果。
+    区域历史仅存时刻，不沿用旧区域坐标。
+    """
+
+    def __init__(self):
+        self.last_zone_ms = None
+        self.context = None
+        self.started_ms = None
+        self.released = False
+        self.state = "INACTIVE"
+        self.reason = "NONE"
+
+    def update(self, objects, mode, team, target, now_ms, all_in_zone=False):
+        if any(valid_detection(o, ZONE_EXCLUSION_CONF_THRESHOLD)
+               and LABELS[o.class_id] in ZONE_LABELS for o in objects):
+            self.last_zone_ms = now_ms
+        context = (mode, team) if mode in (
+            Mode.NORMAL_MATERIAL, Mode.CORE_MATERIAL, Mode.PATIENT, Mode.RESCUE_TARGETS) else None
+        if context != self.context:
+            self.context = context
+            self.started_ms = None
+            self.released = False
+            self.reason = "NONE"
+        if context is None:
+            self.state = "INACTIVE"  # 观察0、找区5、夹内确认9不发停车模式。
+            return False
+        if self.started_ms is not None:
+            if now_ms - self.started_ms < START_REVIEW_MS:
+                self.state = "WAIT"
+                return True  # 独立计满0.3秒，不因区域窗口到期或候选短暂消失中断。
+            self.started_ms = None
+            self.released = target is not None
+            self.state = "PASS" if self.released else "NO_TARGET"
+            return False  # 使用本帧重新筛选结果，区域未恢复也不额外拒绝。
+        if self.released and all_in_zone:
+            self.started_ms = now_ms
+            self.released = False
+            self.reason = "ALL_IN_ZONE"
+            self.state = "WAIT"
+            return True  # 原本已放行跟随，全部候选被区域排除时先回报停车4。
+        if target is None:
+            self.released = False
+            self.state = "SEARCH"
+            return False
+        if not self.released and self.last_zone_ms is not None and now_ms - self.last_zone_ms <= RECENT_ZONE_MS:
+            self.started_ms = now_ms
+            self.reason = "START"
+            self.state = "WAIT"
+            return True
+        self.released = True
+        self.state = "TRACK"
+        return False
 
 
 def u16(value):
@@ -506,6 +583,8 @@ def main(navigation_sender=None):
     此回调每张推理新画面调用一次，与原24字节结果帧共享sequence。
     未提供回调时不发送臆定扩展帧，终端明确显示未接入；原7/24字节协议照常工作。
     """
+    global LABELS
+
     # 配置在启动前完成，不设置 WAIT_TEAM 等待状态，也不擅自默认红蓝。
     if INITIAL_MODE not in VALID_MODES or INITIAL_TEAM not in TEAM_ZONE_LABELS:
         raise ValueError("启动前请设置 INITIAL_MODE，并将 INITIAL_TEAM 填为1（蓝）或2（红）")
@@ -520,8 +599,12 @@ def main(navigation_sender=None):
     # 明确让结果对应当前输入画面，避免双缓冲把转姿态前的结果带入新阶段。
     detector = nn.YOLOv5(model=MODEL_PATH, dual_buff=False)
     model_labels = getattr(detector, "labels", None)
-    if model_labels is None or tuple(model_labels) != LABELS:
-        raise RuntimeError("模型标签不一致；需要 %r，实际 %r" % (LABELS, model_labels))
+    labels = tuple(model_labels) if model_labels is not None else ()
+    # 顺序可以变化，但名称集合和数量必须完全一致；长度检查也会拒绝重复标签。
+    if len(labels) != len(TYPE_BY_LABEL) or set(labels) != set(TYPE_BY_LABEL):
+        raise RuntimeError("模型标签名称不一致（顺序不限，不能缺失、重复或新增）；需要 %r，实际 %r" % (
+            tuple(TYPE_BY_LABEL), model_labels))
+    LABELS = labels  # 必须使用模型原顺序，不能排序，否则class_id会被解释成别的类别。
 
     # 把 A16/A17 复用为 UART0 的 TX/RX，用于和 STM32 通信
     for pin, function in (("A16", "UART0_TX"), ("A17", "UART0_RX")):
@@ -534,6 +617,7 @@ def main(navigation_sender=None):
     mode, team, sequence = INITIAL_MODE, INITIAL_TEAM, 0
     zone_follower = ZoneFollower()
     zone_context = None
+    start_review = StartReview()
     print("[导航接口] 当前整区/分界线参照使用24字节结果帧；" + ("额外导航状态已绑定发送适配，接收执行待核对" if navigation_sender is not None else "保持/搜索等额外状态未接入"), flush=True)
     config_source = "代码固定配置"
     last_log_key = None
@@ -557,7 +641,9 @@ def main(navigation_sender=None):
         # --- 2) 取图并推理（必须在画图之前，避免文字/框污染模型输入） ---
         frame = cam.read()
         # 在绘图前推理，避免文字和检测框污染模型输入。
-        objects = detector.detect(frame, conf_th=CONF_THRESHOLD, iou_th=IOU_THRESHOLD)
+        # 让低分安全区进入结果；后续各用途按自己的阈值筛选。
+        objects = detector.detect(frame, conf_th=min(CONF_THRESHOLD, ZONE_EXCLUSION_CONF_THRESHOLD),
+                                  iou_th=IOU_THRESHOLD)
 
         # 模式5只负责己方安全区参照，物资/伤员投放方向由主控决定。
         # 本帧有己方分界线就直接跟线，否则跟整区；两者都没有则搜索。
@@ -580,12 +666,27 @@ def main(navigation_sender=None):
                                  if valid_detection(obj) and obj.class_id == target.class_id)) if target is not None else 0
         else:
             target, count = select_target(objects, mode, team, frame.width(), frame.height(), active_roi)
-        # 无论什么模式都统计三类物资和危险物，供 STM32 做安全/完成判断
-        cargo_counts = count_types_in_roi(objects, frame.width(), frame.height(), active_roi,
+        # 仅模式9排除画面上方的核心物资；逐帧判断，不影响其他类别或找物。
+        count_objects = objects
+        if mode == Mode.CONFIRM_CARGO:
+            count_objects = [o for o in objects if not (
+                valid_detection(o) and TYPE_BY_LABEL[LABELS[o.class_id]] == TargetType.CORE_MATERIAL
+                and o.y + o.h / 2 < CONFIRM_CORE_MIN_CENTER_Y)]
+        # 预览仍显示原始检测结果；主控数量和num只使用本次过滤后的计数。
+        cargo_counts = count_types_in_roi(count_objects, frame.width(), frame.height(), active_roi,
                                          require_full_box=mode == Mode.CONFIRM_CARGO)
 
+        # 工作模式始终保留；只有回包临时为4。复核期间继续推理和串口收发。
+        all_in_zone = target is None and start_review.released and all_candidates_in_zone(
+            objects, mode, team, frame.width(), frame.height(), active_roi)
+        waiting = start_review.update(objects, mode, team, target, observed_ms, all_in_zone)
+        reported_mode = Mode.STOP if waiting else mode
+        if waiting:
+            target, count = None, 0  # 不先放出有效目标，避免车在停车请求前启动。
+        navigation["mode"] = reported_mode
+
         # --- 4) 回传结果帧，并递增 8 位帧序号（STM32 用它去重） ---
-        packet = result_packet(sequence, mode, team, target, count, cargo_counts)
+        packet = result_packet(sequence, reported_mode, team, target, count, cargo_counts)
         serial.write(packet)
         navigation["sequence"] = sequence
         if navigation_sender is not None:
@@ -594,7 +695,7 @@ def main(navigation_sender=None):
 
         # 日志使用标准输出供MaixVision查看，不向STM32串口写入中文文本。
         # 模式、队伍、来源或导航状态变化立即打印；坐标/计数按时间间隔刷新，避免逐帧刷屏。
-        log_key = (mode, team, config_source, navigation["action"])
+        log_key = (mode, team, config_source, navigation["action"], start_review.state)
         if log_key != last_log_key or observed_ms - last_log_ms >= LOG_INTERVAL_MS:
             selected = zone_target if context is not None else target
             # 长中文摘要分行独立输出，降低MaixVision在传输分块处拆断UTF-8字符的风险。
@@ -602,6 +703,15 @@ def main(navigation_sender=None):
                                           selected, count, cargo_counts, navigation_sender is not None)
             for line in summary.splitlines():
                 print(line, flush=True)
+            if start_review.context is not None:
+                review_text = {"SEARCH": "寻找合法候选", "WAIT": "停车复核中",
+                               "PASS": "复核结束，恢复跟随", "NO_TARGET": "复核结束，无合法物块",
+                               "TRACK": "正常发送目标，本轮不重复复核"}[start_review.state]
+                remaining = max(0, START_REVIEW_MS - (observed_ms - start_review.started_ms)) if waiting else 0
+                reason = {"NONE": "无", "START": "启动前近期见过安全区",
+                          "ALL_IN_ZONE": "跟随中全部候选在安全区内"}[start_review.reason]
+                print("[停车复核] %s；原因=%s；剩余=%d毫秒；回包模式=%d" % (
+                    review_text, reason, remaining, reported_mode), flush=True)
             # 各模式逐框打印区域及四类物品；不依赖导航选择，沿用摘要节流。
             for obj in objects:
                 if valid_detection(obj) and LABELS[obj.class_id] in (
@@ -642,6 +752,9 @@ def main(navigation_sender=None):
             frame.draw_string(0, 48, "Local:%s" % zone_follower.state, color=image.COLOR_WHITE)
             frame.draw_string(0, 64, "Ref UART on; state adapter on" if navigation_sender is not None else "Ref UART on; state pending", color=image.COLOR_WHITE)
             frame.draw_string(0, 80, navigation["action"], color=image.COLOR_WHITE)
+        elif start_review.context is not None:
+            frame.draw_string(0, 48, "Review:%s TX:M%d" % (
+                start_review.state, reported_mode), color=image.COLOR_WHITE)
         screen.show(frame)
         # 主动让出 5ms，避免单核板子上纯 Python 循环把 CPU 占满
         time.sleep_ms(5)
