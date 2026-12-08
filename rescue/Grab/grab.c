@@ -401,11 +401,11 @@ void rescue_grab_task(void *pvParameters)
                 my_car.pose_manager.target_y = CENTER_Y;
                 break;
             case 2U:
-                my_car.pose_manager.target_x = ZONE_X;
+                my_car.pose_manager.target_x = ZONE_X+0.2;
                 my_car.pose_manager.target_y = CENTER_Y;//PATIENT_ZONE_Y;
                 break;
             case 3U:
-                my_car.pose_manager.target_x = ZONE_X;
+                my_car.pose_manager.target_x = ZONE_X+0.2;
                 my_car.pose_manager.target_y = CENTER_Y;//MATERIAL_ZONE_Y;
                 break;
             default:
@@ -417,9 +417,17 @@ void rescue_grab_task(void *pvParameters)
             // xSemaphoreTake(pose_done_sem, portMAX_DELAY);
             while (my_car.pose_manager.finished == 0);
             grab_rebase(&last_wake);
-            if (my_car.pose_manager.finished)
+            if (my_car.pose_manager.finished && lost_mode <= 1U)
             {
                 enter_state(RESCUE_GRAB_SEARCH);
+            }
+            else if (my_car.pose_manager.finished && lost_mode <= 4U)
+            {
+                enter_state(RESCUE_GRAB_APPROACH_ZONE);
+            }
+            else 
+            {
+                lost_mode = 0U;
             }
             break;
         /* --- 接近目标：视觉闭环追踪，贴到足够近为止 --- */
@@ -612,6 +620,19 @@ void rescue_grab_task(void *pvParameters)
             {
             my_car.pose_manager.finished = 0;
             my_car.angle_manager.target_yaw = 180;
+            if(my_car.vision_manager.x < 0.33)
+            {
+                if(my_car.pose_manager.y > CENTER_Y-0.4f && my_car.pose_manager.y < CENTER_Y+0.4f)
+                {
+                    my_car.pose_manager.target_y = my_car.pose_manager.y;
+                    my_car.pose_manager.target_x = ZONE_X+0.2f;
+                    my_car.angle_manager.target_yaw = my_car.pose_manager.y > CENTER_Y ? -90 : 90;
+                    motor_set_state(MOTOR_POSITION);
+                    while (my_car.pose_manager.finished == 0);
+                    grab_rebase(&last_wake);
+                    break;
+                }
+            }
             if(my_car.vision_manager.x >= 130 || my_car.vision_manager.x <= ZONE_X+0.1f)
             {
                 my_car.pose_manager.target_x = ZONE_X+0.15f;
