@@ -112,10 +112,9 @@ class Mode:
     CORE_MATERIAL = 2
     PATIENT = 3
     STOP = 4  # 仅结果回报：停车并保持，主控须优先处理，不进入普通丢失/模式9。
-    # 6停用；原回物资区/伤员区合并为5。剩余模式不重新编号。
+    # 6、8停用；原回物资区/伤员区合并为5。剩余模式不重新编号。
     SAFE_ZONE = 5  # 寻找己方安全区，送往哪半区由主控决定。
     RESCUE_TARGETS = 7  # 首件送达后的三类可搬运物选取，危险物不选。
-    OPENING_GUIDE = 8  # 开局引导：合法绿色优先，否则橙色仅作导航；主控看到绿后请求模式1。
     CONFIRM_CARGO = 9  # 只统计CONFIRM_ROI内类别，不输出导航目标。
 
 
@@ -153,12 +152,12 @@ TEAM_ZONE_LABELS = {
     2: ("Red_Zone", "Red_Zone_Split"),
 }
 # 以下仅为可接受的识别任务；4是相机临时停车回报，不接受为识别命令。
-VALID_MODES = (0, 1, 2, 3, 5, 7, 8, 9)
+VALID_MODES = (0, 1, 2, 3, 5, 7, 9)
 # 固定调试配置：平时直接修改下面两个数字，保存后通过 MaixVision 在相机运行。
 # 配置不变时可以一直沿用，无需每次启动重新填写；暂时不用触屏选队。
 # 模式：0=观察全部可搬运物，1=普通物资，2=核心物资，3=伤员，
-#       5=寻找己方安全区，7=寻找三类可搬运物，8=开局橙色引导（绿优先），9=运输确认。
-# 4仅用于停车回报，不能填INITIAL_MODE；6停用。蓝方找区例：MODE=5、TEAM=1。
+#       5=寻找己方安全区，7=寻找三类可搬运物，9=运输确认。
+# 4仅用于停车回报，不能填INITIAL_MODE；6/8停用。蓝方找区例：MODE=5、TEAM=1。
 # 注意：这两项是启动初值；收到 STM32 的有效模式/队伍命令后，仍会采用命令值。
 # 本轮先调蓝方、1号位；出发位对应的起步动作由主控执行，不占用Mode模式号。
 INITIAL_MODE = 9  # 默认启动为夹内物品数量确认；收到有效STM32命令后按主控模式运行。
@@ -237,8 +236,6 @@ def allowed_types(mode, team):
     # 调试观察0与正式选物7共用三类候选；首件阶段由主控使用模式1。
     if mode in (Mode.OBSERVE, Mode.RESCUE_TARGETS):
         return {TargetType.NORMAL_MATERIAL, TargetType.CORE_MATERIAL, TargetType.PATIENT}
-    if mode == Mode.OPENING_GUIDE:
-        return {TargetType.NORMAL_MATERIAL, TargetType.PATIENT}
     # 单一类别模式：type 号与 mode 号恰好一致，直接复用
     if mode in (Mode.NORMAL_MATERIAL, Mode.CORE_MATERIAL, Mode.PATIENT):
         return {mode}
@@ -368,12 +365,6 @@ def select_target(objects, mode, team, image_width, image_height, roi=SEARCH_ROI
                   and point_in_roi(o.x + o.w / 2, o.y + o.h / 2,
                                    image_width, image_height, roi)
                   and not any(center_in_box(o, zone) for zone in zones)]
-    if mode == Mode.OPENING_GUIDE:
-        # 先完成全部合法性/安全区检查，再选绿色；区内或低分绿色不能抢占橙色。
-        greens = [o for o in candidates if TYPE_BY_LABEL[LABELS[o.class_id]] == TargetType.NORMAL_MATERIAL]
-        if greens:
-            candidates = greens
-        # 没有合法绿色时只剩橙色。type保持真实类别，不把橙色当绿色取物。
     # 排除基地内物块仅影响导航候选，不改变独立类别计数和危险物观察。
     candidates.sort(key=lambda o: (
         -(o.w * o.h * MATERIAL_AREA_WEIGHTS[TYPE_BY_LABEL[LABELS[o.class_id]]]),
@@ -426,7 +417,7 @@ class StartReview:
             self.released = False
             self.reason = "NONE"
         if context is None:
-            self.state = "INACTIVE"  # 观察0、找区5、开局引导8、夹内确认9不发停车模式。
+            self.state = "INACTIVE"  # 观察0、找区5、夹内确认9不发停车模式。
             return False
         if self.started_ms is not None:
             if now_ms - self.started_ms < START_REVIEW_MS:
@@ -547,7 +538,6 @@ MODE_NAMES_CN = {
     Mode.OBSERVE: "观察全部可搬运物", Mode.NORMAL_MATERIAL: "寻找绿色普通物资",
     Mode.CORE_MATERIAL: "寻找黑色核心物资", Mode.PATIENT: "寻找橙色伤员",
     Mode.SAFE_ZONE: "寻找己方安全区", Mode.RESCUE_TARGETS: "寻找三类可搬运物",
-    Mode.OPENING_GUIDE: "开局橙色引导（合法绿色优先）",
     Mode.CONFIRM_CARGO: "检查运输范围内的物品数量",
 }
 TEAM_NAMES_CN = {1: "蓝方", 2: "红方"}

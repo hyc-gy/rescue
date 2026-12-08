@@ -12,7 +12,7 @@
 #define MAIXCAM_COMMAND_FRAME_SIZE 7U    // 主控下发的命令帧长度（字节）
 
 /* 视觉工作模式mode：主控下发的任务，不是相机回传的目标类型type。
- * 识别任务为0、1、2、3、5、7、8、9；相机回报4请求停车，6停用。
+ * 识别任务为0、1、2、3、5、7、9；相机回报4请求停车，6/8停用。
  * mode=5按team选择己方整区/分界线，送物资还是伤员、推往哪半区由主控决定。
  * 蓝整区5、蓝分界线6、红整区7、红分界线8是下方MaixcamTargetType的值。 */
 typedef enum {
@@ -23,7 +23,6 @@ typedef enum {
     MAIXCAM_MODE_STOP = 4,              // 仅相机回报：停车保持，跳过普通丢失/模式9，等新正常结果恢复
     MAIXCAM_MODE_ZONE = 5,          // 寻找己方安全区，跟随整区/分界线
     MAIXCAM_MODE_RESCUE_TARGETS = 7,     // 首件送达后寻找普通物资、核心物资、伤员，排除危险物
-    MAIXCAM_MODE_OPENING_GUIDE = 8,     // 开局：type3橙色只导航，type1合法绿色则请求模式1；不夹橙色
     MAIXCAM_MODE_CONFIRM_CARGO = 9       // 低头检查范围内物品数量，不输出跟随目标
 } MaixcamMode;
 
